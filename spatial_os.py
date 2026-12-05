@@ -291,14 +291,14 @@ class MotiBeamOS:
             except Exception:
                 pass
             print(f"[Presence] Local IP detected: {_local_ip}")
-            if _local_ip == "192.168.1.156":
+            if _s.gethostname() == "motibeamOS":
                 # We are Pi 5 (receiver/Dad)
-                self.presence = PresenceNode(my_port=5555, peer_host="192.168.1.203", peer_port=5555, node_name="Pi5")
-                print("[Presence] Configured as Pi5 (Dad) — peer is Pi4 (Daughter) at 192.168.1.203")
+                self.presence = PresenceNode(my_port=5555, peer_host="raspberrypi.local", peer_port=5555, node_name="Pi5")
+                print("[Presence] Configured as Pi5 (Dad) — peer is Pi4 (Daughter) at raspberrypi.local")
             else:
                 # We are Pi 4 (sender/Daughter)
-                self.presence = PresenceNode(my_port=5555, peer_host="192.168.1.156", peer_port=5555, node_name="Pi4")
-                print("[Presence] Configured as Pi4 (Daughter) — peer is Pi5 (Dad) at 192.168.1.156")
+                self.presence = PresenceNode(my_port=5555, peer_host="motibeamos.local", peer_port=5555, node_name="Pi4")
+                print("[Presence] Configured as Pi4 (Daughter) — peer is Pi5 (Dad) at motibeamos.local")
             self.presence.start(event_queue=self.presence_queue)
         else:
             self.presence = None
@@ -944,12 +944,18 @@ class MotiBeamOS:
 
         # Call simulation keys (I = incoming, A = accept, D = decline)
         if key == pygame.K_i:
-     
-            # Cycle to next contact
+            # "I Call" -> real outbound call to Dad (Pi 5): same path as the
+            # "call dad" voice command (shows "Calling Dad..." here, then
+            # broadcasts PRESENCE_CALL to Pi 5, which chirps on arrival).
+            self.handle_voice_command("CALL_DAD")
+            return
+
+        if key == pygame.K_n and self.state == "home":
+            # (dev) simulate a local incoming call, cycling contacts
             self.contact_index = (self.contact_index + 1) % len(self.contacts)
             self.call_caller = self.contacts[self.contact_index]
             self.call_active = True
-            print(f"[CALL] Incoming call from {self.call_caller['name']} ({self.call_caller['relation']})")
+            print("[CALL] (sim) incoming")
             return
 
         if key == pygame.K_a and self.call_active:
