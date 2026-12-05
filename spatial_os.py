@@ -291,14 +291,14 @@ class MotiBeamOS:
             except Exception:
                 pass
             print(f"[Presence] Local IP detected: {_local_ip}")
-            if _local_ip == "192.168.1.156":
+            if _s.gethostname() == "motibeamOS":
                 # We are Pi 5 (receiver/Dad)
-                self.presence = PresenceNode(my_port=5555, peer_host="192.168.1.203", peer_port=5555, node_name="Pi5")
-                print("[Presence] Configured as Pi5 (Dad) — peer is Pi4 (Daughter) at 192.168.1.203")
+                self.presence = PresenceNode(my_port=5555, peer_host="raspberrypi.local", peer_port=5555, node_name="Pi5")
+                print("[Presence] Configured as Pi5 (Dad) — peer is Pi4 (Daughter) at raspberrypi.local")
             else:
                 # We are Pi 4 (sender/Daughter)
-                self.presence = PresenceNode(my_port=5555, peer_host="192.168.1.156", peer_port=5555, node_name="Pi4")
-                print("[Presence] Configured as Pi4 (Daughter) — peer is Pi5 (Dad) at 192.168.1.156")
+                self.presence = PresenceNode(my_port=5555, peer_host="motibeamos.local", peer_port=5555, node_name="Pi4")
+                print("[Presence] Configured as Pi4 (Daughter) — peer is Pi5 (Dad) at motibeamos.local")
             self.presence.start(event_queue=self.presence_queue)
         else:
             self.presence = None
@@ -3968,11 +3968,34 @@ class MotiBeamOS:
             data['active_module'] = selected
 
 
+    def _play_tone(self, msg_type):
+        """Play a notification tone through the app's pygame mixer (already on the
+        S330). Cached, fail-silent so audio can never break the wall display."""
+        import os as _os
+        tones = {'PRESENCE_CALL':'call_tone.wav','PRESENCE_PING':'ping_tone.wav','PRESENCE_NUDGE':'nudge_tone.wav'}
+        fname = tones.get(msg_type)
+        if not fname: return
+        try:
+            import pygame as _pg
+            if not _pg.mixer.get_init(): return
+            cache = getattr(self, '_tone_cache', None)
+            if cache is None:
+                cache = {}; self._tone_cache = cache
+            snd = cache.get(fname)
+            if snd is None:
+                p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'sounds', fname)
+                if not _os.path.exists(p): return
+                snd = _pg.mixer.Sound(p); cache[fname] = snd
+            snd.play()
+        except Exception:
+            pass
+
     def handle_presence_event(self, msg):
         """Handle incoming presence events from Pi 5"""
         msg_type = msg.get('type', '')
         sender = msg.get('from', 'Someone')
         print(f"[Presence] Event: {msg_type} from {sender}")
+        self._play_tone(msg_type)
 
         if msg_type == 'PRESENCE_CALL':
             # Trigger incoming call overlay
