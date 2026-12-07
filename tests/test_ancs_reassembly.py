@@ -1,0 +1,140 @@
+"""
+SIMULATED test of the MotiBeam DataSource-reassembly patch to ancs4linux.
+
+    /opt/ancs4linux/venv/bin/python tests/test_ancs_reassembly.py
+
+Builds iPhone-shaped ANCS DataSource replies, splits them at ATT-MTU sized
+boundaries (as a real iPhone does for long messages) and checks the patched
+DeviceCommunicator emits exactly one, complete notification per reply.
+"""
+import struct
+import unittest
+
+from ancs4linux.observer.device_comm import DeviceCommunicator
+
+
+class V:
+    def __init__(self, b):
+        self.b = b
+
+    def unpack(self):
+        return list(self.b)
+
+
+class Sig:
+    def connect(self, *_):
+        pass
+
+    def disconnect(self, *_):
+        pass
+
+
+class Char:
+    def __init__(self):
+        self.PropertiesChanged = Sig()
+        self.written = []
+
+    def WriteValue(self, v, _opts):
+        self.written.append(bytes(v))
+
+
+class Server:
+    def __init__(self):
+        self.shown, self.dismissed = [], []
+
+    def emit_show_notification(self, d):
+        self.shown.append(d)
+
+    def emit_dismiss_notification(self, i):
+        self.dismissed.append(i)
+
+
+class Dev:
+    def __init__(self):
+        self.server = Server()
+        self.name = "iPhone"
+        self.path = "/org/bluez/hci0/dev_X"
+        self.notification_source = Char()
+        self.data_source = Char()
+        self.control_point = Char()
+
+
+def attr(aid, s):
+    b = s.encode()
+    return struct.pack("<BH", aid, len(b)) + b
+
+
+def notif_reply(uid, app, title, msg):
+    return b"\x00" + struct.pack("<I", uid) + attr(0, app) + attr(1, title) + attr(3, msg)
+
+
+def app_reply(app, name):
+    return b"\x01" + app.encode() + b"\x00" + attr(0, name)
+
+
+def ns_event(uid, event=0, flags=0, cat=4):
+    return struct.pack("<BBBBI", event, flags, cat, 1, uid)
+
+
+IFACE = "org.bluez.GattCharacteristic1"
+
+
+class ReassemblyTests(unittest.TestCase):
+    def setUp(self):
+        self.dev = Dev()
+        self.c = DeviceCommunicator(self.dev)
+        self.c.known_app_names["com.apple.MobileSMS"] = "Messages"
+
+    def feed_ns(self, raw):
+        self.c.on_ns_change(IFACE, {"Value": V(raw)}, [])
+
+    def feed_ds(self, raw, mtu=None):
+        chunks = [raw] if mtu is None else [raw[i:i + mtu] for i in range(0, len(raw), mtu)]
+        for ch in chunks:
+            self.c.on_ds_change(IFACE, {"Value": V(ch)}, [])
+
+    def test_short_single_packet(self):
+        self.feed_ns(ns_event(7))
+        self.feed_ds(notif_reply(7, "com.apple.MobileSMS", "Alice", "hi"))
+        self.assertEqual(len(self.dev.server.shown), 1)
+        self.assertEqual(self.dev.server.shown[0].body, "hi")
+
+    def test_long_message_fragmented(self):
+        body = "This is a long text message from family. " * 12  # ~500 bytes
+        self.feed_ns(ns_event(8))
+        self.feed_ds(notif_reply(8, "com.apple.MobileSMS", "Alice", body), mtu=182)
+        self.assertEqual(len(self.dev.server.shown), 1)
+        self.assertEqual(self.dev.server.shown[0].body, body)
+
+    def test_two_replies_back_to_back_in_one_stream(self):
+        self.feed_ns(ns_event(9))
+        self.feed_ns(ns_event(10))
+        stream = (notif_reply(9, "com.apple.MobileSMS", "A", "x" * 300)
+                  + notif_reply(10, "com.apple.MobileSMS", "B", "y" * 50))
+        self.feed_ds(stream, mtu=100)
+        self.assertEqual([n.title for n in self.dev.server.shown], ["A", "B"])
+
+    def test_app_name_lookup_fragmented(self):
+        self.feed_ns(ns_event(11))
+        self.feed_ds(notif_reply(11, "com.example.newapp", "T", "M"))
+        self.assertEqual(len(self.dev.server.shown), 0)  # waiting on app name
+        self.feed_ds(app_reply("com.example.newapp", "New App"), mtu=7)
+        self.assertEqual(self.dev.server.shown[0].app_name, "New App")
+
+    def test_preexisting_is_ignored(self):
+        self.feed_ns(ns_event(12, flags=0x04))
+        self.assertEqual(self.dev.control_point.written, [])
+
+    def test_removed_emits_dismiss(self):
+        self.feed_ns(ns_event(13, event=2))
+        self.assertEqual(len(self.dev.server.dismissed), 1)
+
+    def test_garbage_resyncs(self):
+        self.feed_ds(b"\x09\x01\x02")
+        self.feed_ns(ns_event(14))
+        self.feed_ds(notif_reply(14, "com.apple.MobileSMS", "OK", "after garbage"))
+        self.assertEqual(self.dev.server.shown[-1].body, "after garbage")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

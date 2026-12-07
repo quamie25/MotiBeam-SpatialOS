@@ -1,0 +1,106 @@
+diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
+index 3e99676..d55d3be 100644
+--- a/ancs4linux/observer/device_comm.py
++++ b/ancs4linux/observer/device_comm.py
+@@ -1,4 +1,6 @@
+ import random
++import struct
++import time
+ from typing import TYPE_CHECKING, Dict, List, Set
+ 
+ from ancs4linux.common.apis import ShowNotificationData
+@@ -27,6 +29,11 @@ class DeviceCommunicator:
+         self.notification_queue: List[ShowNotificationData] = []
+         self.awaiting_app_names: Set[str] = set()
+         self.known_app_names: Dict[str, str] = dict()
++        # MotiBeam patch: DataSource replies longer than the ATT MTU arrive
++        # split across several notifications. Buffer until a reply is whole.
++        self.ds_buffer = bytearray()
++        self.ds_buffer_t = 0.0
++        self.ds_expected_attrs: Dict[int, int] = dict()
+ 
+     def attach(self) -> None:
+         assert self.device.notification_source and self.device.data_source
+@@ -55,20 +62,77 @@ class DeviceCommunicator:
+             get_positive_action=notification.has_positive_action(),
+             get_negative_action=notification.has_negative_action(),
+         )
++        self.ds_expected_attrs[notification.id] = (
++            3
++            + (1 if notification.has_positive_action() else 0)
++            + (1 if notification.has_negative_action() else 0)
++        )
+         assert self.device.control_point
+         self.device.control_point.WriteValue(msg.to_list(), {})
+ 
++    def _ds_reply_length(self, b: bytes) -> int:
++        """Length of the first complete DataSource reply in b, or 0 if incomplete."""
++        if len(b) < 1:
++            return 0
++        if b[0] == CommandID.GetNotificationAttributes:
++            if len(b) < 5:
++                return 0
++            uid = struct.unpack("<I", b[1:5])[0]
++            want = self.ds_expected_attrs.get(uid, 3)
++            i = 5
++            for _ in range(want):
++                if i + 3 > len(b):
++                    return 0
++                size = struct.unpack("<H", b[i + 1 : i + 3])[0]
++                i += 3 + size
++                if i > len(b):
++                    return 0
++            return i
++        if b[0] == CommandID.GetAppAttributes:
++            z = b.find(b"\0", 1)
++            if z < 0:
++                return 0
++            i = z + 1
++            if i == len(b):
++                return i  # app not installed: no attributes follow
++            if i + 3 > len(b):
++                return 0
++            size = struct.unpack("<H", b[i + 1 : i + 3])[0]
++            return i + 3 + size if i + 3 + size <= len(b) else 0
++        return -1  # unknown command id: resynchronise
++
+     def on_ds_change(
+         self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
+     ) -> None:
+         if interface != "org.bluez.GattCharacteristic1" or "Value" not in changes:
+             return
+ 
+-        ev = DataSourceEvent.parse(changes["Value"].unpack())
+-        if ev.type == CommandID.GetNotificationAttributes:
+-            self.on_notification_attributes(ev.as_notification_attributes())
+-        elif ev.type == CommandID.GetAppAttributes:
+-            self.on_app_attributes(ev.as_app_attributes())
++        now = time.monotonic()
++        if self.ds_buffer and now - self.ds_buffer_t > 3.0:
++            self.ds_buffer.clear()  # stale partial reply: phone gave up on it
++        self.ds_buffer.extend(bytes(changes["Value"].unpack()))
++        self.ds_buffer_t = now
++        while self.ds_buffer:
++            n = self._ds_reply_length(bytes(self.ds_buffer))
++            if n == 0:
++                return  # wait for the next fragment
++            if n < 0:
++                self.ds_buffer.clear()
++                return
++            reply = bytes(self.ds_buffer[:n])
++            del self.ds_buffer[:n]
++            try:
++                ev = DataSourceEvent.parse(reply)
++                if ev.type == CommandID.GetNotificationAttributes:
++                    attrs = ev.as_notification_attributes()
++                    self.ds_expected_attrs.pop(attrs.id, None)
++                    self.on_notification_attributes(attrs)
++                elif ev.type == CommandID.GetAppAttributes:
++                    self.on_app_attributes(ev.as_app_attributes())
++            except Exception:
++                import logging
++
++                logging.getLogger(__name__).exception("Bad DataSource reply")
+ 
+     def on_notification_attributes(self, attrs: NotificationAttributes) -> None:
+         assert self.device.name

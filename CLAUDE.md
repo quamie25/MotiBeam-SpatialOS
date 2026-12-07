@@ -128,3 +128,14 @@ the top open task.
 6. **`.backup` clutter + `~/.asoundrc` not in git** — ~35 `spatial_os.py.backup*`
    files in the Pi 5 working dir (consider a `.gitignore`). The Pi 4 mic fix
    (`~/.asoundrc`) is machine-local and intentionally outside git.
+
+---
+
+## Notification Beam (Pi 4) — ANCS ingestion, Dec 7 2026
+
+iPhone notifications now come in through **ancs4linux** (`/opt/ancs4linux`,
+pinned + patched) → `motibeam-notification-bridge` → spool →
+`notification_cards.py`. The legacy `motibeam-ancs.service`
+(`~/ancs_listen.py`) is disabled but kept for rollback.
+Full install / rollback / diagnostics: `docs/NOTIFICATION_BEAM_ANCS.md`.
+Never log notification text; never unpair the phone without approval.

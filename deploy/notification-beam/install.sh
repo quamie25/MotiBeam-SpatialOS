@@ -1,0 +1,74 @@
+#!/bin/bash
+# MotiBeam Notification Beam -- install / upgrade the ancs4linux ingestion path.
+# Idempotent. Run on the Pi from a checkout of this repo:
+#     sudo deploy/notification-beam/install.sh
+# Does NOT unpair or re-pair any phone. Existing bonds are reused.
+set -euo pipefail
+ANCS_COMMIT=a428bbd5ad52f1287d02ee9a73fa3d4adc7956cd   # ancs4linux master, 2026-11-27
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+RUN_USER="${SUDO_USER:-motibeam}"
+UHOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+SRC="$UHOME/src/ancs4linux"
+VENV=/opt/ancs4linux/venv
+step(){ echo "==> $*"; }
+[ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
+
+step "Backing up current config"
+B="$UHOME/backups/notification-beam-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$B"
+cp -a /etc/systemd/system/motibeam-ancs.service "$B/" 2>/dev/null || true
+cp -a /etc/bluetooth/main.conf "$B/" 2>/dev/null || true
+tar czf "$B/var-lib-bluetooth.tgz" -C /var/lib bluetooth
+chown -R "$RUN_USER" "$B"; echo "    $B"
+
+step "ancs4linux source @ ${ANCS_COMMIT:0:7} + MotiBeam DataSource patch"
+if [ ! -d "$SRC/.git" ]; then
+  sudo -u "$RUN_USER" git clone -q https://github.com/pzmarzly/ancs4linux "$SRC"
+fi
+sudo -u "$RUN_USER" git -C "$SRC" fetch -q origin || true
+sudo -u "$RUN_USER" git -C "$SRC" checkout -q -f "$ANCS_COMMIT"
+sudo -u "$RUN_USER" git -C "$SRC" apply "$HERE/ancs4linux-datasource-reassembly.patch"
+
+step "Installing ancs4linux into $VENV (reuses distro PyGObject)"
+mkdir -p /opt/ancs4linux
+[ -x "$VENV/bin/python" ] || python3 -m venv --system-site-packages "$VENV"
+"$VENV/bin/python" -m pip install -q --upgrade "$SRC"
+"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m; assert 'ds_buffer' in inspect.getsource(m)"
+for b in ancs4linux-observer ancs4linux-advertising ancs4linux-ctl; do ln -sfn "$VENV/bin/$b" /usr/local/bin/$b; done
+sudo -u "$RUN_USER" git -C "$SRC" checkout -q -- .   # leave the source clean
+
+step "Group, D-Bus policy, systemd units"
+groupadd -f ancs4linux; usermod -a -G ancs4linux "$RUN_USER"
+install -D -m644 "$SRC/autorun/ancs4linux-observer.service"    /usr/lib/systemd/system/ancs4linux-observer.service
+install -D -m644 "$SRC/autorun/ancs4linux-advertising.service" /usr/lib/systemd/system/ancs4linux-advertising.service
+install -D -m644 "$SRC/autorun/ancs4linux-observer.xml"    /etc/dbus-1/system.d/ancs4linux-observer.conf
+install -D -m644 "$SRC/autorun/ancs4linux-advertising.xml" /etc/dbus-1/system.d/ancs4linux-advertising.conf
+for u in ancs4linux-observer ancs4linux-advertising; do
+  install -D -m644 "$HERE/systemd/ancs4linux-restart.conf" /etc/systemd/system/$u.service.d/motibeam.conf
+done
+install -D -m644 "$REPO/notification_bridge.py" /opt/motibeam/notification_bridge.py
+install -D -m644 "$HERE/systemd/motibeam-notification-bridge.service" /etc/systemd/system/motibeam-notification-bridge.service
+systemctl reload dbus.service 2>/dev/null || busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+# The desktop-integration unit pops GNOME/LXDE toasts over the projector: never install it.
+systemctl --global disable ancs4linux-desktop-integration.service 2>/dev/null || true
+
+step "Renderer: notification_cards.py -> live MotiBeam checkout"
+LIVE="$UHOME/MotiBeam-SpatialOS"
+if [ -d "$LIVE" ] && [ "$(readlink -f "$LIVE")" != "$REPO" ]; then
+  [ -f "$LIVE/notification_cards.py" ] && cp -a "$LIVE/notification_cards.py" "$B/"
+  install -m644 -o "$RUN_USER" "$REPO/notification_cards.py" "$LIVE/notification_cards.py"
+fi
+
+step "Cutover: legacy listener off, ancs4linux + bridge on"
+systemctl daemon-reload
+systemctl disable --now motibeam-ancs.service 2>/dev/null || true
+systemctl enable ancs4linux-observer.service ancs4linux-advertising.service motibeam-notification-bridge.service
+systemctl restart ancs4linux-observer.service ancs4linux-advertising.service motibeam-notification-bridge.service
+# Legacy listener left the adapter discoverable with an accept-all agent.
+# A bonded phone reconnects without either (ReconnectAdvertiser handles LE).
+bluetoothctl discoverable off >/dev/null || true
+bluetoothctl pairable off >/dev/null || true
+
+sleep 3
+systemctl --no-pager --lines=0 status ancs4linux-observer ancs4linux-advertising motibeam-notification-bridge | grep -E "●|Active:"
+echo "Done. Backup: $B   Rollback: sudo $HERE/rollback.sh"

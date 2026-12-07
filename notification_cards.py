@@ -23,6 +23,9 @@ import time
 import pygame
 
 SPOOL_FILE = "/tmp/motibeam_notifications/queue.json"
+DISMISS_FILE = "/tmp/motibeam_notifications/dismissed.json"
+MAX_PENDING = 10            # cards waiting behind the one on the wall
+MIN_CARD_SECONDS = 6
 POLL_SECONDS = 0.5          # how often we re-read the spool
 
 CARD_MARGIN = 28            # px from screen edge
@@ -40,9 +43,11 @@ GREY = (176, 183, 195)
 class NotificationCards:
     def __init__(self):
         self._last_poll = 0.0
-        self._seen_ts = 0.0       # newest spool entry we have displayed
+        self._seen_ts = 0.0       # newest spool entry we have taken in
         self._active = None       # entry currently on the wall
         self._active_until = 0.0
+        self._pending = []        # arrived while another card was up
+        self._dismissed = set()   # ids the phone has cleared
         self._fonts_cache = {}
 
     def _font(self, size, bold=False):
@@ -59,20 +64,58 @@ class NotificationCards:
             return
         self._last_poll = now
         try:
+            if os.path.exists(DISMISS_FILE):
+                with open(DISMISS_FILE) as f:
+                    self._dismissed = {d.get("id") for d in json.load(f)
+                                       if isinstance(d, dict)}
+        except Exception:
+            pass
+        try:
             if not os.path.exists(SPOOL_FILE):
                 return
             with open(SPOOL_FILE) as f:
                 queue = json.load(f)
-            if not queue:
+            if not isinstance(queue, list):
                 return
-            newest = queue[-1]
-            if float(newest.get("ts", 0)) > self._seen_ts:
-                self._seen_ts = float(newest.get("ts", 0))
-                self._active = newest
-                self._active_until = now + int(newest.get("card_seconds", 12))
+            for entry in queue:
+                ts = float(entry.get("ts", 0))
+                if ts <= self._seen_ts:
+                    continue
+                self._seen_ts = ts
+                # Skip cards that expired before we saw them (renderer
+                # restart) so a crash-restart never replays old alerts.
+                if now - ts > int(entry.get("card_seconds", 12)) + 30:
+                    continue
+                if entry.get("category") == "call":
+                    self._pending.insert(0, entry)   # calls jump the line
+                else:
+                    self._pending.append(entry)
+            self._pending = self._pending[-MAX_PENDING:]
         except Exception:
             # Never let a malformed spool touch the render loop.
             return
+
+    def _advance(self):
+        now = time.time()
+        if self._active is not None:
+            aid = self._active.get("id")
+            if aid is not None and aid in self._dismissed:
+                self._active = None            # phone cleared it
+            elif now > self._active_until:
+                self._active = None
+            elif (self._pending and self._pending[0].get("category") == "call"
+                  and self._active.get("category") != "call"):
+                self._pending.append(self._active)   # a call preempts
+                self._active = None
+        while self._active is None and self._pending:
+            nxt = self._pending.pop(0)
+            if nxt.get("id") is not None and nxt.get("id") in self._dismissed:
+                continue
+            secs = int(nxt.get("card_seconds", 12))
+            if self._pending and nxt.get("category") != "call":
+                secs = max(MIN_CARD_SECONDS, secs // 2)   # backlog: keep moving
+            self._active = nxt
+            self._active_until = now + secs
 
     @staticmethod
     def _wrap(text, font, max_w, max_lines=3):
@@ -92,8 +135,8 @@ class NotificationCards:
     def draw(self, screen):
         """Call once per frame, late in the draw order. No-op when nothing to show."""
         self._poll()
-        if not self._active or time.time() > self._active_until:
-            self._active = None
+        self._advance()
+        if not self._active:
             return
 
         entry = self._active
