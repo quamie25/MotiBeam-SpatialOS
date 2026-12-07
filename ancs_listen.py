@@ -1,4 +1,4 @@
-import dbus, dbus.service, dbus.mainloop.glib, struct, collections
+import dbus, dbus.service, dbus.mainloop.glib, struct, collections, hashlib
 import json, os, re, time, tempfile
 from datetime import datetime
 from gi.repository import GLib
@@ -13,17 +13,17 @@ NS='9fbf120d-6301-42d9-8c58-25e699a21dbd'; CP='69d1d8f3-45e1-49a8-9821-9bbdfdaad
 ADV_PATH='/motibeam/adv0'; AGENT_PATH='/motibeam/agent'
 CATS={0:'Other',1:'IncomingCall',2:'MissedCall',3:'Voicemail',4:'Social/Message',5:'Schedule',6:'Email',7:'News',8:'Health',9:'Finance',10:'Location',11:'Entertainment'}
 EVTS={0:'Added',1:'Modified',2:'Removed'}
-FLAG_PREEXISTING=0x04
 def log(*a): print('[ancs]', *a, flush=True)
 st={'cp':None,'ns_path':None,'ds_path':None,'ready':False,'dev':None}
 dsbuf=bytearray()
-pending={}          # uid -> category name
+pending={}
 req_q=collections.deque()
 busy={'v':False,'uid':None,'timer':None}
-skipped={'n':0}
+armed={'v':False,'timer':None}
+seen=set(); seen_order=[]
 
-# --------------------------------------------------------------------- spool + config
 SPOOL_DIR="/tmp/motibeam_notifications"; SPOOL_FILE=os.path.join(SPOOL_DIR,"queue.json"); SPOOL_MAX=20
+SEEN_FILE=os.path.join(SPOOL_DIR,"seen.json"); SEEN_MAX=400
 CONFIG_PATH=os.path.expanduser("~/.config/motibeam/notification_beam.json")
 DEFAULT_CONFIG={"enabled":True,"quiet_hours":{"start":"22:00","end":"07:00"},
     "app_allowlist":[],"app_blocklist":["software update","system"],
@@ -38,6 +38,51 @@ def friendly_app(appid):
     if a in APP_NAMES: return APP_NAMES[a]
     return (appid.split(".")[-1].title() if appid else "Phone")
 
+# --------------------------------------------------------------------- dedupe memory
+def load_seen():
+    try:
+        with open(SEEN_FILE) as f: data=json.load(f)
+        if isinstance(data,list):
+            for h in data:
+                if h not in seen: seen.add(h); seen_order.append(h)
+    except Exception: pass
+
+def save_seen():
+    try:
+        os.makedirs(SPOOL_DIR, exist_ok=True)
+        fd,tmp=tempfile.mkstemp(dir=SPOOL_DIR, suffix=".tmp")
+        with os.fdopen(fd,"w") as f: json.dump(seen_order[-SEEN_MAX:], f)
+        os.replace(tmp, SEEN_FILE)
+    except Exception: pass
+
+def mark_seen(h):
+    if h not in seen:
+        seen.add(h); seen_order.append(h)
+        if len(seen_order)>SEEN_MAX:
+            for d in seen_order[:-SEEN_MAX]: seen.discard(d)
+            del seen_order[:-SEEN_MAX]
+        save_seen()
+
+def notif_key(app,title,msg,date):
+    return hashlib.sha1(("%s|%s|%s|%s"%(app,title,msg,date)).encode("utf-8","replace")).hexdigest()
+
+def disarm_timer():
+    if armed['timer'] is not None:
+        try: GLib.source_remove(armed['timer'])
+        except Exception: pass
+        armed['timer']=None
+
+def arm_check():
+    if armed['v'] or armed['timer'] is not None: return
+    def fire():
+        armed['timer']=None
+        if not req_q and not armed['v']:
+            armed['v']=True
+            log('armed: initial catch-up done ->', len(seen), 'known; NEW notifications now beam to the wall')
+        return False
+    armed['timer']=GLib.timeout_add(3000, fire)
+
+# --------------------------------------------------------------------- config
 def load_config():
     try:
         with open(CONFIG_PATH) as f: cfg=json.load(f)
@@ -104,7 +149,7 @@ def to_wall(appid, title, body, cat):
     try: spool_write(entry); log(">> WALL:", friendly, "|", entry["title"], "|", entry["body"])
     except Exception as e: log("spool write failed:", e)
 
-# --------------------------------------------------------------------- serialized ANCS attribute fetch
+# --------------------------------------------------------------------- serialized attribute fetch
 def finish(uid):
     if busy['timer'] is not None:
         try: GLib.source_remove(busy['timer'])
@@ -114,24 +159,29 @@ def finish(uid):
     busy['v']=False; busy['uid']=None
     dsbuf.clear()
     GLib.timeout_add(80, lambda:(process_next(),False)[1])
+    if not req_q and not armed['v']:
+        arm_check()
 
 def process_next():
     if busy['v'] or not req_q: return
     uid=req_q.popleft()
     busy['v']=True; busy['uid']=uid
     dsbuf.clear()
-    cmd=bytes([0])+struct.pack('<I',uid)+bytes([0])+bytes([1])+struct.pack('<H',120)+bytes([3])+struct.pack('<H',255)
+    cmd=(bytes([0])+struct.pack('<I',uid)+bytes([0])
+         +bytes([1])+struct.pack('<H',120)
+         +bytes([3])+struct.pack('<H',255)
+         +bytes([5])+struct.pack('<H',20))
     def on_to():
         if busy['v'] and busy['uid']==uid:
-            busy['timer']=None; log('attr fetch timed out uid', uid); finish(uid)
+            busy['timer']=None; finish(uid)
         return False
     def ok(): busy['timer']=GLib.timeout_add(2000, on_to)
-    def err(e): log('ControlPoint write error:', e); finish(uid)
+    def err(e): finish(uid)
     try:
         st['cp'].WriteValue(dbus.Array([dbus.Byte(c) for c in cmd], signature='y'), {},
                             reply_handler=ok, error_handler=err)
-    except Exception as e:
-        log('ControlPoint call error:', e); finish(uid)
+    except Exception:
+        finish(uid)
 
 # --------------------------------------------------------------------- BLE / ANCS
 class Advertisement(dbus.service.Object):
@@ -214,11 +264,8 @@ def handle_ns(b):
     if len(b)<8: return
     eid,flags,cat,cnt=b[0],b[1],b[2],b[3]; uid=struct.unpack('<I',b[4:8])[0]
     if eid==2: return                      # Removed
-    if flags & FLAG_PREEXISTING:           # startup backlog -> ignore, beam only new
-        skipped['n']+=1; return
-    catname=CATS.get(cat,str(cat))
-    log('event:', EVTS.get(eid,eid), '| category:', catname, '| uid:', uid)
-    pending[uid]=catname
+    pending[uid]=CATS.get(cat,str(cat))
+    disarm_timer()
     req_q.append(uid)
     process_next()
 
@@ -229,27 +276,30 @@ def handle_ds(chunk):
     uid=struct.unpack('<I',b[1:5])[0]; i=5; attrs={}
     while i+3<=len(b):
         aid=b[i]; ln=struct.unpack('<H',b[i+1:i+3])[0]; i+=3
-        if i+ln>len(b): return             # wait for more chunks
+        if i+ln>len(b): return
         attrs[aid]=b[i:i+ln].decode('utf-8','replace'); i+=ln
-    if 3 not in attrs: return              # message attr not fully arrived yet
-    app=attrs.get(0,''); title=attrs.get(1,''); msg=attrs.get(3,'')
+    if 5 not in attrs and 3 not in attrs: return
+    app=attrs.get(0,''); title=attrs.get(1,''); msg=attrs.get(3,''); date=attrs.get(5,'')
     cat=pending.get(uid)
-    log('NOTIF:', app, '|', title, '|', msg)
-    to_wall(app, title, msg, cat)
+    h=notif_key(app,title,msg,date)
+    if h in seen:
+        pass                               # already handled (dedupe across reconnects/restarts)
+    elif not armed['v']:
+        mark_seen(h)                       # seed the initial backlog silently
+    else:
+        log('NOTIF:', app, '|', title, '|', msg)
+        to_wall(app, title, msg, cat)
+        mark_seen(h)
     finish(uid)
 
 def retry_resolve():
     if not st['ready'] and st['dev']: setup_ancs(dbus.SystemBus(), st['dev'])
     return True
 
-def log_skips():
-    if skipped['n']:
-        log('(skipped', skipped['n'], 'pre-existing backlog items; waiting for NEW notifications)')
-        skipped['n']=0
-    return True
-
 def main():
-    load_config()
+    load_config(); load_seen()
+    if seen: armed['v']=True              # we already have history -> show new ones immediately
+    log('starting with', len(seen), 'known notifications;', 'armed' if armed['v'] else 'will seed backlog first')
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus=dbus.SystemBus()
     ap=dbus.Interface(bus.get_object(BUS,ADAPTER), PROP_IFACE)
@@ -272,8 +322,7 @@ def main():
                 log('existing connection', p); st['dev']=p; GLib.timeout_add(800, lambda p=p:(do_pair(p),False)[1])
     except Exception as e: log('initial scan', e)
     GLib.timeout_add_seconds(3, retry_resolve)
-    GLib.timeout_add_seconds(5, log_skips)
-    log('READY (v5, serialized + skip-backlog). Spooling to', SPOOL_FILE)
+    log('READY (v6, dedupe + persist). Spooling to', SPOOL_FILE)
     GLib.MainLoop().run()
 
 try: main()
