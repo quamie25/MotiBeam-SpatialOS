@@ -230,7 +230,7 @@ def setup_ancs(bus, devpath):
     for u,lbl in ((DS,'DataSource'),(NS,'NotificationSource')):
         try: dbus.Interface(bus.get_object(BUS,paths[u]), CHR_IFACE).StartNotify()
         except Exception as e: log(lbl,'StartNotify error:', e)
-    st['ready']=True
+    st['ready']=True; st['sub_t']=time.time()
     log('>>> Subscribed to ANCS. New phone notifications now beam to the wall. <<<')
 
 def do_pair(path):
@@ -282,13 +282,11 @@ def handle_ds(chunk):
     app=attrs.get(0,''); title=attrs.get(1,''); msg=attrs.get(3,''); date=attrs.get(5,'')
     cat=pending.get(uid)
     h=notif_key(app,title,msg,date)
-    if h in seen:
-        pass                               # already handled (dedupe across reconnects/restarts)
-    elif not armed['v']:
-        mark_seen(h)                       # seed the initial backlog silently
-    else:
-        log('NOTIF:', app, '|', title, '|', msg)
-        to_wall(app, title, msg, cat)
+    if h not in seen:
+        # first 8s after subscribe = absorb the backlog silently; after that, show new
+        if st.get('sub_t') and (time.time()-st['sub_t'])>=8:
+            log('NOTIF:', app, '|', title, '|', msg)
+            to_wall(app, title, msg, cat)
         mark_seen(h)
     finish(uid)
 
