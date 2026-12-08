@@ -115,6 +115,9 @@ DEFAULT_CONFIG = {
     # "names" = counts + sender names + times. Never message text.
     "dashboard_privacy": "count",
     "dashboard_show_other_apps": False,
+    # V0.2.2: wall cards for apps the dashboard hides (social / other).
+    # False = the wall, the dashboard and late cards apply one rule.
+    "wall_cards_for_hidden_apps": False,
     "dashboard_recent_minutes": 30,
     # Bundle ids counted as "Pending messages" (V0.2.1).
     "messaging_apps": list(MESSAGE_APPS),
@@ -802,6 +805,13 @@ class Bridge:
             reason = "quiet_hours"
         elif app_filtered(cfg, app, app_id):
             reason = "app_filter"
+        elif (kind is not None and not kind_visible(kind, cfg)
+              and not cfg.get("wall_cards_for_hidden_apps", False)):
+            # V0.2.2: live cards follow the dashboard too. Apps the panel
+            # hides (social, news, mail, other) no longer flash on the wall;
+            # they are still counted in the hidden buckets. 12 of 17 live
+            # non-call cards in the 12-08 baseline were from such apps.
+            reason = "hidden_kind"
         if reason:
             self.status["filtered"] += 1
             log("filtered (%s): app=%s" % (reason, app))

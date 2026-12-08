@@ -1,0 +1,28 @@
+# MotiBeam: Bluetooth LE disconnect-reason logger (link events only, no
+# addresses, no payloads). PREPARED, NOT INSTALLED. Install after the 24 h
+# baseline, with approval:
+#   sudo install -D -m644 tools/hci_link_logger.py /opt/motibeam/hci_link_logger.py
+#   sudo cp deploy/notification-beam/motibeam-hci-logger.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now motibeam-hci-logger
+# Remove:
+#   sudo systemctl disable --now motibeam-hci-logger
+#   sudo rm /etc/systemd/system/motibeam-hci-logger.service
+[Unit]
+Description=MotiBeam Bluetooth link-event logger (disconnect reasons)
+After=bluetooth.service
+
+[Service]
+User=motibeam
+ExecStart=/usr/bin/python3 /opt/motibeam/hci_link_logger.py
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+Nice=10
+Restart=on-failure
+RestartSec=10
+ProtectSystem=strict
+ReadWritePaths=/home/motibeam/.local/state/motibeam
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

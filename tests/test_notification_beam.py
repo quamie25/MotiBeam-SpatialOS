@@ -492,6 +492,39 @@ class PendingStoreTests(unittest.TestCase):
                       title="T", body="x", date=when))
         self.assertEqual(len(spool()), 1)
 
+    def test_live_card_not_for_hidden_app(self):
+        self.sync()
+        self.b.handle_show(notif(900, app_id="com.facebook.Facebook", name="Facebook",
+                                 title="F", body="x", category=4))
+        self.b.handle_show(notif(901, app_id="com.example.news", name="News",
+                                 title="N", body="x", category=7))
+        self.assertEqual(spool(), [])
+        self.assertEqual(dash()["counts"]["social"], 1)      # still counted
+        self.assertEqual(dash()["counts"]["other"], 1)
+
+    def test_live_card_for_messages_calls_missed(self):
+        self.sync()
+        self.b.handle_show(notif(910, title="Ann", body="hi"))
+        self.b.handle_show(notif(911, app_id="com.apple.mobilephone", name="Phone",
+                                 title="Bob", body="Incoming", category=1))
+        self.b.handle_show(notif(912, app_id="com.apple.mobilephone", name="Phone",
+                                 title="Bob", body="Missed Call", category=2))
+        self.assertEqual([e["category"] for e in spool()], ["message", "call", "missed_call"])
+
+    def test_live_hidden_app_card_when_opted_in(self):
+        cfg(wall_cards_for_hidden_apps=True)
+        self.sync()
+        self.b.handle_show(notif(920, app_id="com.facebook.Facebook", name="Facebook",
+                                 title="F", body="x", category=4))
+        self.assertEqual(len(spool()), 1)
+
+    def test_live_hidden_app_card_when_other_apps_shown(self):
+        cfg(dashboard_show_other_apps=True)
+        self.sync()
+        self.b.handle_show(notif(930, app_id="com.example.news", name="News",
+                                 title="N", body="x", category=7))
+        self.assertEqual(len(spool()), 1)
+
     def test_renamed_phone_matches_and_no_duplicate_late_card(self):
         self.sync()
         when = time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() + 2))
