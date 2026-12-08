@@ -105,8 +105,10 @@ Each stage has its own document and its own report window
    Confirms, on the first natural drop: the interval **commanded** to the
    controller (expected 2048 slots = 1280 ms) and the controller's **response**
    (Command Complete status). Separately, `tools/adv_timing_scan.swift` on the
-   Mac **measures** the over-the-air advert spacing when the Pi is
-   advertising. Commanded/accepted and measured are reported separately.
+   Mac observes over the air **whether and when** the Pi advertises; it
+   cannot resolve individual intervals (macOS delivers one report per 1–6 s).
+   Commanded/accepted (logger) and over-the-air observation (Mac) are always
+   reported separately; no over-the-air interval is claimed.
 2. **Go / no-go for the advertising change.** Proceed only if stage 1 shows:
    logger stable (no service problems, CPU impact negligible), adverts
    commanded and accepted after drops, and no finding that makes advertising
@@ -129,7 +131,10 @@ Each stage has its own document and its own report window
    Only the advertising daemon restarts; the observer, the bridge and an up
    phone link are untouched. Verify: journal shows `reconnect advert: 20 ms for
    30 s, then 760 ms`; on the next drop the logger shows 32/32 slots accepted,
-   then 1216/1216 slots accepted; the Mac scan shows the spacing change.
+   then 1216/1216 slots accepted (commanded and accepted; this is the only
+   interval evidence). The Mac scan can confirm only that the advert is on air
+   and when; it cannot resolve the interval, so it is not used to verify the
+   20 ms or 760 ms phases.
 4. **Evaluate 24 h**, comparing equivalent daytime and overnight periods with
    the baseline (same clock hours) as well as the whole windows.
 
@@ -156,6 +161,16 @@ logger, rejected commands, long absence, inactive, restarts, rate regression,
 daemon errors), and an end-to-end rollback rehearsal against temporary files
 with systemctl captured (drop-in rewritten, only the advertising daemon
 restarted, timer disabled, evidence saved, then idle).
+
+## Priority outcomes (review 2026-12-08)
+
+Success is judged on measurable improvement, stage against baseline, in:
+
+1. Notification availability (time-weighted, connected and ANCS subscribed).
+2. Reconnection duration (absence distribution; median, p90, over 10 min).
+3. Spontaneous disconnect frequency (per hour; daytime and overnight).
+4. Successful notification recovery (reconnect -> sync complete, complete syncs).
+5. End-to-end delivery reliability (delivery report: notifications reaching the wall).
 
 ## Measurements per phase
 
