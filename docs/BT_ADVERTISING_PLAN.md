@@ -168,7 +168,7 @@ restarted, timer disabled, evidence saved, then idle).
 | Failed connection attempts | connect dropped within 15 s without ANCS subscribing |
 | Dashboard synchronisation | connect → sync complete, complete vs incomplete syncs |
 | Advertising commanded / accepted | logger `adv_params`, `adv_enable`, `adv_cmd_result` |
-| Advertising over the air | `tools/adv_timing_scan.swift` on the Mac (gap distribution), during natural drops |
+| Advertising over the air | `tools/adv_timing_scan.swift` on the Mac: confirms the advert is on air and when; **cannot resolve the interval** (macOS delivers one report per 1–6 s, measured 12-08). Interval evidence is commanded + accepted only, labelled as such. |
 | CPU and radio impact | health samples (CPU, RSS per unit); logger advertising on-time %; Wi-Fi signal spot check during the fast phase |
 
 Success target (from the investigation): median absence under 1 minute and no
@@ -183,6 +183,14 @@ absence over 10 minutes, with no rise in failed attempts or Wi-Fi problems.
 | Logger | `sudo systemctl disable --now motibeam-hci-logger` | Also remove the unit and `/opt/motibeam/hci_link_logger.py`. |
 
 None of these touches the bond, pairing, the observer, the bridge or the wall UI.
+
+## Observations so far
+
+* 2026-12-08 11:10–11:11 (baseline, spontaneous drop at 11:09:45): the Mac
+  scanner received the "MotiBeam Wall" advert on air (6 reports in 30 s in
+  foreground, 7 in 45 s in background) while the phone was disconnected:
+  advertising after a drop is confirmed over the air. Passive listening only;
+  nothing on the Pi changed. Interval not resolvable with this receiver.
 
 ## Risks
 
