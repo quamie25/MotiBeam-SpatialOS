@@ -89,6 +89,13 @@ class BridgeTests(unittest.TestCase):
                                  body="Incoming Call", name="Phone"))
         self.assertEqual(spool()[-1]["category"], "call")
 
+    def test_active_call_not_shown(self):
+        d = notif(7, app_id="com.apple.mobilephone", title="Bob",
+                  body="Active call", name="Phone")
+        d["category"] = 12
+        self.assertIsNone(self.b.handle_show(d))
+        self.assertEqual(spool(), [])
+
     def test_modified_resend_is_duplicate(self):
         self.b.handle_show(notif(3))
         self.assertIsNone(self.b.handle_show(notif(3)))

@@ -61,6 +61,10 @@ METRICS_MAX_BYTES = 5 * 1024 * 1024
 ANCS_NS_UUID = "9fbf120d-6301-42d9-8c58-25e699a21dbd"
 # ANCS CategoryID -> wall category
 ANCS_CATEGORY = {1: "call", 2: "missed_call", 3: "voicemail"}
+# iOS sends an undocumented category 12 for a call already in progress
+# (seen live 2026-12-07 right after answering). It is not a ringing call and
+# must not put a "call" card on the wall for the whole conversation.
+ANCS_ACTIVE_CALL = 12
 SEEN_TTL = 15 * 60  # identical content within 15 min = duplicate
 
 CONFIG_PATH = os.path.expanduser("~/.config/motibeam/notification_beam.json")
@@ -300,6 +304,8 @@ class Bridge:
         ancs_cat = int(d.get("category", -1))
         if ancs_cat in ANCS_CATEGORY:
             category = ANCS_CATEGORY[ancs_cat]
+        elif ancs_cat == ANCS_ACTIVE_CALL:
+            category = "active_call"
         elif app_id.lower() in CALL_APPS:
             category = "call"
         else:
@@ -324,6 +330,8 @@ class Bridge:
         reason = None
         if not cfg.get("enabled", True):
             reason = "disabled"
+        elif ancs_cat == ANCS_ACTIVE_CALL:
+            reason = "active_call"
         elif in_quiet_hours(cfg) and not (is_call and cfg.get("calls_bypass_quiet_hours")):
             reason = "quiet_hours"
         elif app_filtered(cfg, app, app_id):
