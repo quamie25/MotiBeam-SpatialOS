@@ -1,5 +1,7 @@
 # Pilot 01 readiness: privacy and deployment review (status 2026-12-08 ~14:50 CST)
 
+> **Unit roles (owner, 2026-12-08 evening):** the Pi 4 described here is the permanent development and demonstration unit, paired with the founder's personal iPhone. Pilot 01 will be the Pi 5 (`pilot01/pi5-install`). The pilot participant has never paired a phone with either unit. The 12-09 Pi 4 runbook is unchanged.
+
 **Overall: PARTIAL.**
 - All source, tests, scripts and procedures are done.
 - The live changes (deploy, remote-access lockdown, restart and reboot
