@@ -62,10 +62,10 @@ The Pi 4 keeps serving the participant until the Pi 5 has passed every gate. Onl
 
 | Gate | Work | Evidence to pass |
 |---|---|---|
-| G0 | Pi 5 read-only audit (`PI5_READONLY_AUDIT.md`) | Report shows microphone, camera, transcripts and listeners. Any stray voice or presence code is found |
-| G1 | Original card removed and stored; fresh card | Photo or label noted |
-| G2 | Clean install, pilot profile | `device_audit.py --profile pilot`: no FAIL; no 5555; no microphone; SSH host-key fingerprint differs from the Pi 4 |
-| G3 | Pi 5 compatibility | Wall renders at 1280×720 on the projector. Audible alert plays through HDMI or a USB speaker (no 3.5 mm jack on the Pi 5). `ancs4linux` services start. Throttle flags 0x0 under load |
+| G0 | Pi 5 read-only audit | **Done 2026-12-08** ([TWO_UNIT_AUDIT.md](TWO_UNIT_AUDIT.md)): microphone not open, 0 transcript and 0 wellness lines, no camera; stray `presence_node` loaded and legacy 5555 listening; Bluetooth off, never paired; no fan |
+| G1 | Original card removed and stored; fresh card; **Active Cooler fitted** (no fan today; 81.8 °C peak in April) | Card labelled; cooler fitted |
+| G2 | Clean install, pilot profile: one systemd launcher (no desktop autostart), privacy drop-in, **S330 capture block** (udev capture-node mode 0000 + WirePlumber output-only profile; see TWO_UNIT_AUDIT §3) | `device_audit.py --profile pilot`: no FAIL; no 5555; capture node not openable by `motibeam`; SSH host-key fingerprint differs from the Pi 4 |
+| G3 | Pi 5 compatibility | Wall legible on the 1080p SGD SX8 projector (one display mode in `config.txt`). Tones play on the S330 selected by name, not `hw:2,0`. `bluetooth.service` enabled; **controller address unique** (it reported the Broadcom default at boot). `ancs4linux` services start. Throttle 0x0 and under 75 °C under load |
 | G4 | Bench pairing with a **test** iPhone, if available, or the owner's phone | ANCS subscribed; test notifications appear with titles only |
 | G5 | Bluetooth baseline on the Pi 5, at least 24 h, same report tool as the Pi 4 | Report in `docs/RELIABILITY_*_pi5.md`. Compared with the Pi 4 baseline |
 | G6 | Move the participant | With the participant and owner: the participant pairs their phone to the Pi 5. The Pi 4's Bluetooth is switched off (not unpaired) so the two units do not compete. Unpairing from the Pi 4 needs separate approval |

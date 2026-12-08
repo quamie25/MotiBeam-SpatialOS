@@ -5,8 +5,9 @@ transcripts, loads unversioned code, or exposes network services. **The
 procedure changes nothing on the Pi 5.** It prints paths, counts, states and
 ports only, never log or message content.
 
-Status 2026-12-08: not yet run. The pilot Pi and the Mac have no SSH key for
-the Pi 5, and its password was not used.
+Status: **run 2026-12-08 17:07–17:20 CST** with option B (owner-installed key).
+Scripts were piped over SSH, so nothing was written to the Pi 5. Findings are in
+[TWO_UNIT_AUDIT.md](TWO_UNIT_AUDIT.md).
 
 ## Option A: the owner runs it at the Pi 5 (keyboard or their own SSH)
 
