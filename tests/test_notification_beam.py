@@ -457,6 +457,70 @@ class PendingStoreTests(unittest.TestCase):
         self.assertEqual(len(spool()), 1)
         self.assertEqual(dash()["counts"]["message"], 2)  # still both pending
 
+    # ---- V0.2.2 proposal
+    def _gap(self):
+        self.sync()                                   # establishes last_sync
+        self.b.link("disconnected")
+        time.sleep(1.1)
+        return time.strftime("%Y%m%dT%H%M%S")
+
+    def test_late_card_not_for_hidden_social_app(self):
+        when = self._gap()
+        self.sync(pre(800, app_id="com.facebook.Facebook", name="Facebook",
+                      title="F", body="x", date=when))
+        self.assertEqual(spool(), [])
+        self.assertEqual(dash()["counts"]["social"], 1)      # still counted
+
+    def test_hidden_social_does_not_consume_late_cap(self):
+        when = self._gap()
+        social = [pre(810 + i, app_id="com.facebook.Facebook", name="Facebook",
+                      title="F%d" % i, body="x", date=when) for i in range(3)]
+        self.sync(*social, pre(820, title="Ann", body="real", date=when))
+        self.assertEqual([e["app"] for e in spool()], ["Messages"])
+
+    def test_late_social_card_when_other_apps_shown(self):
+        cfg(dashboard_show_other_apps=True)
+        when = self._gap()
+        self.sync(pre(830, app_id="com.facebook.Facebook", name="Facebook",
+                      title="F", body="x", date=when))
+        self.assertEqual(len(spool()), 1)
+
+    def test_late_social_card_when_counted_as_messages(self):
+        cfg(dashboard_social_as_messages=True)
+        when = self._gap()
+        self.sync(pre(840, app_id="com.burbn.barcelona", name="Threads",
+                      title="T", body="x", date=when))
+        self.assertEqual(len(spool()), 1)
+
+    def test_renamed_phone_matches_and_no_duplicate_late_card(self):
+        self.sync()
+        when = time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() + 2))
+        self.b.handle_show(notif(850, title="Ann", body="live", date=when))   # carded live
+        d = pre(1850, title="Ann", body="li", date=when)
+        d["device_name"] = "Renamed iPhone"
+        self.sync(d)
+        self.assertEqual(len(spool()), 1)                     # no second card
+        r = [m for m in metrics() if m["event"] == "sync_complete"][-1]
+        self.assertEqual(r["pruned"], 0)
+
+    def test_second_device_reported(self):
+        self.b.handle_show(notif(860))
+        d = notif(861)
+        d["device_handle"] = "/org/bluez/hci0/dev_OTHER"
+        self.b.handle_show(d)
+        self.assertTrue([m for m in metrics() if m["event"] == "multiple_devices"])
+
+    @unittest.expectedFailure
+    def test_known_limit_second_phone_sync_keeps_first_phones_items(self):
+        # One PendingStore for all phones: a sync from phone B prunes phone
+        # A's items. Unsupported in V0.2 (single bonded phone); kept as a
+        # documented expected failure until per-device stores exist.
+        self.b.handle_show(notif(870, title="A-only", date=FIXED_DATE))
+        d = pre(1871, title="B-only")
+        d["device_handle"] = "/org/bluez/hci0/dev_OTHER"
+        self.sync(d)
+        self.assertEqual(dash()["counts"]["message"], 2)
+
     def test_identical_messages_count_twice(self):
         self.b.handle_show(notif(10, body="ok", date=FIXED_DATE))
         self.b.handle_show(notif(11, body="ok", date=FIXED_DATE))

@@ -343,6 +343,15 @@ def pending_kind(category, ancs_cat, app_id, cfg=None):
     return "other"
 
 
+def kind_visible(kind, cfg):
+    """Whether the dashboard shows this kind (V0.2.2). Late cards follow the
+    dashboard: a catch-up card for something the panel hides (Facebook,
+    Threads, mail) would spend the per-reconnect cap on noise."""
+    if kind in ("message", "missed_call", "voicemail"):
+        return True
+    return bool((cfg or {}).get("dashboard_show_other_apps"))
+
+
 def build_version():
     try:
         with open(VERSION_FILE) as f:
@@ -731,8 +740,13 @@ class Bridge:
             # Keyed on the device NAME: the BlueZ object path follows the
             # phone's rotating private address and changed across a Pi reboot
             # (seen live 2026-12-08 06:50: all 20 items re-added).
-            pkey = (pending_key(str(d.get("device_name") or ""), app_id, title, d.get("date"))
-                    if d.get("date") else key)
+            # V0.2.2: no device component. Both the BlueZ path (resolvable
+            # private address until bluetoothd restarts) and the phone's name
+            # (user-renamable, often identical across phones) changed or can
+            # change under us. The pilot supports one bonded phone; a second
+            # phone is detected and reported, not merged silently.
+            pkey = pending_key("", app_id, title, d.get("date")) if d.get("date") else key
+            self.note_device(device, now)
             res = self.store.add(nid, pkey, kind, app, sender, sent or now, preexisting,
                                  app_id=app_id.lower(), ancs_cat=ancs_cat, category=category)
             if res != "known":
@@ -745,6 +759,7 @@ class Bridge:
             late = bool(res == "added" and sent and last_sync and sent > last_sync
                         and now - sent < LATE_CARD_MAX_AGE_S
                         and category not in ("call", "active_call")
+                        and kind_visible(kind, cfg)
                         and getattr(self, "late_cards", 0) < LATE_CARDS_PER_SYNC)
             if late:
                 self.late_cards = getattr(self, "late_cards", 0) + 1
@@ -830,6 +845,19 @@ class Bridge:
         log(">> WALL: id=%d app=%s category=%s latency=%ss" % (nid, app, category, m["latency_s"]))
         metric("shown", **m)
         return entry
+
+    def note_device(self, handle, now=None):
+        """Single-phone guard: record which device paths deliver ANCS. Two
+        different paths within an hour means two phones (or an unresolved
+        private address); report it so the evaluation can see it."""
+        now = now or time.time()
+        seen = getattr(self, "device_seen", {})
+        seen[handle] = now
+        self.device_seen = {h: t for h, t in seen.items() if now - t < 3600}
+        if len(self.device_seen) > 1 and not getattr(self, "multi_reported", False):
+            self.multi_reported = True
+            metric("multiple_devices", devices=sorted(device_tag(h) for h in self.device_seen))
+            log("WARNING: ANCS from more than one device path within an hour")
 
     def handle_dismiss(self, nid, now=None):
         now = now or time.time()
