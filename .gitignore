@@ -29,3 +29,6 @@ venv/
 
 # Local backup files
 *.bak
+
+# Local copies of the Pi fonts for UI previews (DejaVu, from /usr/share/fonts/truetype/dejavu)
+ui/fonts/
