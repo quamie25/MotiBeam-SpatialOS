@@ -35,6 +35,18 @@ replies back to back) was lost or mis-parsed. The patch buffers fragments
 until a reply is complete. `tests/test_ancs_reassembly.py` (9 tests) failed 3/7 fragmentation cases on
 upstream, passes 7/7 patched.
 
+Further MotiBeam edits in the same patch (all found on the real iPhone):
+- ANCS Date attribute + category + receive time passed through (latency metrics).
+- `ServicesResolved` tracking, 5 s state polling, ATT watchdog (forced
+  reconnect with 60 s -> 600 s backoff).
+- Removal ids use the same id space as shown cards.
+- LE advertisement carries `LocalName` and ANCS `SolicitUUIDs` so iOS lists
+  the Pi in Settings › Bluetooth.
+- `RegisterAdvertisement` is asynchronous. Upstream called it synchronously
+  from inside the daemon's own D-Bus handler; bluetoothd's read-back of
+  `/advertisement` then deadlocked for 25 s and BlueZ registered an **empty**
+  advert (0 bytes in btmon), so the phone could never find the Pi.
+
 ## Install / upgrade (idempotent)
 
 ```bash
@@ -47,7 +59,20 @@ It backs up `/var/lib/bluetooth`, `main.conf` and the legacy unit to
 installs units + Restart=always drop-ins + D-Bus policy, copies the renderer
 into `~/MotiBeam-SpatialOS/`, disables the legacy `motibeam-ancs.service`,
 starts the new services, and turns adapter discoverable/pairable off.
-**It does not unpair the phone.** The existing bond is reused.
+It also sets `ControllerMode = le` in `/etc/bluetooth/main.conf`
+(restarting bluetooth only if it changed). **It does not unpair the phone.**
+
+### First pairing / re-pairing an iPhone (LE)
+A phone bonded over classic BR/EDR gets no live notifications and must be
+re-paired once:
+1. Back up: `sudo tar czf ~/backups/bond-$(date +%F).tgz /var/lib/bluetooth`
+2. iPhone: Settings › Bluetooth › MotiBeam Wall › (i) › Forget This Device.
+3. Pi: `bluetoothctl remove <PHONE_MAC>` (if still listed).
+4. Pi: `ancs4linux-ctl enable-advertising --hci-address <ADAPTER_MAC> --name "MotiBeam Wall"`
+5. iPhone: Settings › Bluetooth › MotiBeam Wall › Pair › **Allow** notifications.
+6. Check `~/.local/state/motibeam/delivery_metrics.jsonl` shows `ancs_subscribed`.
+7. Pi: `ancs4linux-ctl disable-advertising --hci-address <ADAPTER_MAC>` then
+   `bluetoothctl discoverable off; bluetoothctl pairable off`.
 
 The renderer change takes effect when `spatial_os.py` next starts
 (`sudo systemctl restart motibeam`).
@@ -114,15 +139,18 @@ bash ~/wt-ancs/tools/live_monitor.sh                            # live, metadata
    in the MotiBeam patch (tracking, 5 s state polling, forced-reconnect
    watchdog with backoff).
 2. **Removal ids never matched card ids** (upstream bug). Fixed.
-3. **OPEN: iPhone sends no live ANCS events over the classic (BR/EDR) link.**
-   With subscription and ATT up, two real texts produced zero HCI packets,
-   and a re-subscribe was rejected with ATT error 0x0E. Only the one-off
-   pre-existing dump arrives. The current bond is a classic/dual-mode bond
-   that the iPhone always reconnects over BR/EDR; with the Pi forced
-   LE-only, the iPhone made no LE connection attempt (reverted).
-   Proposed fix: fresh LE-only pairing (needs approval: forget on iPhone +
-   `bluetoothctl remove`), with the controller persistently LE-only
-   (`ControllerMode = le` in `/etc/bluetooth/main.conf`).
+3. **iPhone sends no live ANCS events over the classic (BR/EDR) link.**
+   With subscription and ATT up, two real texts produced zero HCI packets;
+   only the one-off pre-existing dump arrives. **Resolved** by
+   `ControllerMode = le` plus a fresh LE pairing (20:29). Every live event
+   since has arrived.
+4. **Pairing advert was empty** (upstream deadlock, see patch notes), so the
+   iPhone could not list the Pi after Forget. Fixed.
+5. **iOS category 12 = call in progress** (undocumented). Sent right after a
+   call is answered; it was shown as a call card for the whole conversation.
+   Now filtered (`reason=active_call`).
+6. **Same caller ringing twice within 15 min was dropped as a duplicate.**
+   Ringing calls are now exempt from content dedupe (per-id check only).
 
 Diagnostic tools: `tools/ancs_tap.py` (raw ANCS event metadata, passive),
 `tools/live_monitor.sh`, `tools/delivery_report.py`.
@@ -148,14 +176,33 @@ Diagnostic tools: `tools/ancs_tap.py` (raw ANCS event metadata, passive),
 ## Test evidence (2026-12-07)
 
 SIMULATED (no iPhone):
-- `python3 tests/test_notification_beam.py` — 19/19 pass (bridge dedupe/filters/privacy/removal; renderer queue, call preemption, dismissal, no stale replay, legacy spool entries, malformed spool).
-- `/opt/ancs4linux/venv/bin/python tests/test_ancs_reassembly.py` — 7/7 patched, 4/7 upstream.
+- `python3 tests/test_notification_beam.py` — 24/24 pass (bridge dedupe/filters/privacy/removal; renderer queue, call preemption, dismissal, no stale replay, legacy spool entries, malformed spool).
+- `/opt/ancs4linux/venv/bin/python tests/test_ancs_reassembly.py` — 10/10 patched, 4/7 upstream.
 - D-Bus end-to-end with `tests/fake_observer.py` (root, real observer stopped): message → wall, duplicate dropped, call → wall (green), removal → card down. Screenshots of the live projected UI via `grim` confirmed message card, call preempting it, message returning after call removal.
 - `kill -9` of observer, advertising, bridge: each restarted by systemd within ~3 s.
 - Full reboot: all services active + enabled, legacy listener stayed off, adapter not discoverable, reconnect advertising active, spatial_os back.
 
-REAL iPhone: see the "Real iPhone validation" section of the session
-report / next commit. Not claimed here until observed.
+REAL iPhone (2026-12-07 20:29–20:49, LE bond, metadata from
+`delivery_metrics.jsonl`; `tools/delivery_report.py --since-minutes 25`):
+
+| Test | Result | iPhone -> Pi | Pi pipeline | Wall draw |
+|---|---|---|---|---|
+| LE pairing + ANCS subscription | PASS 20:29:16 | | | |
+| Short text | PASS | 7.1 s | 260 ms | 167 ms |
+| Long text (197-char preview, fragmented) | PASS | 4.0 s | 139 ms | 130 ms |
+| Removal synced from iPhone | PASS (8 removals) | | | |
+| Incoming call -> answered, card down | PASS | 0.5 s | 303 ms | 313 ms |
+| Incoming call -> declined, card down | PASS after fix b55f3e3 | 0.6 s | 151 ms | 346 ms |
+| Active-call card suppressed | PASS after fix cea5a0b | | | |
+| iPhone BT off/on: reconnect + resubscribe | PASS: link back 55 s after drop (incl. ~30 s user wait), ATT +2 s, subscribed +4 s, no intervention | | | |
+| Text after reconnect | PASS | 4.0 s | 244 ms | 25 ms |
+| Call audio stays on iPhone | PASS (no BlueZ audio card; LE-only link) | | | |
+
+Totals: 11 shown (4 calls, 7 messages), 0 lost, median iPhone->Pi 3.7 s
+(max 7.1 s), median Pi pipeline 151 ms. iPhone->Pi includes iOS's own
+delay before it emits the ANCS event.
+Not yet covered on a real phone: Pi reboot with the LE bond, overnight
+idle reconnects, quiet-hours behaviour, missed-call / voicemail category.
 
 ## Known limits / open items
 
@@ -163,3 +210,5 @@ report / next commit. Not claimed here until observed.
   next connect/property change (upstream TaskRestarter).
 - Advertising daemon logs at DEBUG every 5 s (journal noise only).
 - Card overlaps the clock area top-right (pre-existing layout).
+- `status.json` `phone_connected` is not set for a device that first appears
+  already connected (fresh pairing); cosmetic, metrics are correct.

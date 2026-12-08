@@ -33,7 +33,7 @@ step "Installing ancs4linux into $VENV (reuses distro PyGObject)"
 mkdir -p /opt/ancs4linux
 [ -x "$VENV/bin/python" ] || python3 -m venv --system-site-packages "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade "$SRC"
-"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m, ancs4linux.observer.device as d; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src and 'NotificationRemoved:  # MotiBeam' in src; assert '_att_watchdog' in inspect.getsource(d)"
+"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m, ancs4linux.observer.device as d; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src and 'NotificationRemoved:  # MotiBeam' in src; assert '_att_watchdog' in inspect.getsource(d); import ancs4linux.advertising.advertisement as a; sa=inspect.getsource(a); assert 'callback=_registered' in sa and 'SolicitUUIDs' in sa"
 for b in ancs4linux-observer ancs4linux-advertising ancs4linux-ctl; do ln -sfn "$VENV/bin/$b" /usr/local/bin/$b; done
 sudo -u "$RUN_USER" git -C "$SRC" checkout -q -- .   # leave the source clean
 
@@ -65,6 +65,21 @@ WP_DIR="$UHOME/.config/wireplumber/wireplumber.conf.d"
 sudo -u "$RUN_USER" mkdir -p "$WP_DIR"
 sudo -u "$RUN_USER" install -m644 "$HERE/wireplumber/90-motibeam-no-bt-audio.conf" "$WP_DIR/"
 sudo -u "$RUN_USER" XDG_RUNTIME_DIR="/run/user/$(id -u "$RUN_USER")" systemctl --user restart wireplumber || true
+
+step "Bluetooth controller LE-only (ANCS live events need an LE bond)"
+# Over a classic BR/EDR link the iPhone sends the pre-existing dump but no live
+# events (seen 2026-12-07). LE-only makes iOS pair and reconnect over LE.
+# A phone already bonded over BR/EDR must be re-paired once (see docs).
+if ! grep -qE '^ControllerMode *= *le' /etc/bluetooth/main.conf; then
+  if grep -qE '^#?ControllerMode *=' /etc/bluetooth/main.conf; then
+    sed -i -E 's/^#?ControllerMode *=.*/ControllerMode = le/' /etc/bluetooth/main.conf
+  else
+    sed -i '/^\[General\]/a ControllerMode = le' /etc/bluetooth/main.conf
+  fi
+  systemctl restart bluetooth
+  sleep 2
+  echo "  ControllerMode set to le. Re-pair the iPhone over LE if it was bonded before."
+fi
 
 step "Cutover: legacy listener off, ancs4linux + bridge on"
 systemctl daemon-reload
