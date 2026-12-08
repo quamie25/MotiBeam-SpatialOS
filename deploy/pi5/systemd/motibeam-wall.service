@@ -1,0 +1,27 @@
+# MotiBeam wall (Pilot 01, Pi 5). The ONLY startup mechanism for the wall:
+# no desktop autostart, no second unit. Code is root-owned in /opt/motibeam/wall.
+[Unit]
+Description=MotiBeam wall (Pilot 01)
+After=graphical.target sound.target
+Wants=graphical.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=motibeam
+Group=motibeam
+WorkingDirectory=/opt/motibeam/wall
+Environment=HOME=/home/motibeam
+Environment=DISPLAY=:0
+Environment=SDL_VIDEODRIVER=x11
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Wait for the autologin desktop (Xwayland :0) before the first start.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -S /tmp/.X11-unix/X0 ] && exit 0; sleep 1; done; exit 1'
+# Same logging pattern as the Pi 4: RAM-only log, owner-only via UMask.
+ExecStart=/bin/bash -c 'exec python3 -u spatial_os.py 2>&1 | tee /tmp/motibeam.log'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

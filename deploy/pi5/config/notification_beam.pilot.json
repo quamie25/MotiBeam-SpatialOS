@@ -1,0 +1,26 @@
+{
+  "enabled": true,
+  "quiet_hours": {
+    "start": "22:00",
+    "end": "07:00"
+  },
+  "calls_bypass_quiet_hours": true,
+  "app_allowlist": [],
+  "app_blocklist": [
+    "software update",
+    "system"
+  ],
+  "privacy_mode": "title",
+  "max_preview_chars": 120,
+  "card_seconds": 12,
+  "dashboard_enabled": true,
+  "dashboard_privacy": "count",
+  "dashboard_show_other_apps": false,
+  "dashboard_recent_minutes": 30,
+  "dashboard_social_as_messages": false,
+  "voice_input_enabled": false,
+  "presence_enabled": false,
+  "weather_enabled": false,
+  "audio_mode": "silent",
+  "circlebeam_v2_enabled": false
+}

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Read-only privacy and provenance audit of a MotiBeam Raspberry Pi.
 
-    sudo python3 -I device_audit.py [--repo DIR] [--expect-commit SHA] [--json]
+    sudo python3 -I device_audit.py [--repo DIR] [--expect-commit SHA] [--unit NAME] [--json]
+
+--repo may also be a release directory installed by deploy/pi5/install_pilot.sh
+(no .git): its files are then checked against the RELEASE manifest.
+--unit is the wall's systemd unit (motibeam.service on the Pi 4,
+motibeam-wall.service on the Pi 5 pilot).
 
 Changes nothing. Never prints log, transcript or notification content:
 only paths, counts, states, ports and module origins. Works on the pilot
@@ -22,6 +27,7 @@ import subprocess
 import sys
 
 HOME = "/home/motibeam"
+WALL_UNIT = "motibeam.service"
 MARKERS = re.compile(rb"\[Voice:(HEARD|MATCH|NO_MATCH)\]")
 CAPTURE_LIBS = {"vosk", "sounddevice", "pyaudio", "speech_recognition", "whisper", "alsaaudio", "cv2", "picamera2"}
 results = []
@@ -48,7 +54,49 @@ def find_repo(arg):
 
 
 # ---------------------------------------------------------------- provenance
+def audit_release(repo, expect):
+    """Installed release (git archive export): every file listed in RELEASE
+    must match its SHA-256, and no extra .py file may exist."""
+    import hashlib
+    man = os.path.join(repo, "RELEASE")
+    try:
+        lines = open(man).read().splitlines()
+    except OSError:
+        out("FAIL", "wall release manifest", "no .git and no RELEASE in %s" % repo)
+        return
+    commit = lines[0].split()[-1] if lines else "?"
+    out("INFO", "wall release", "%s commit=%s" % (repo, commit))
+    if expect and not commit.startswith(expect[:7]):
+        out("FAIL", "wall commit", "expected %s, found %s" % (expect[:7], commit))
+    listed, bad = set(), []
+    for l in lines[1:]:
+        if not l.strip():
+            continue
+        digest, rel = l.split(None, 1)
+        listed.add(rel)
+        try:
+            with open(os.path.join(repo, rel), "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() != digest:
+                    bad.append(rel)
+        except OSError:
+            bad.append(rel)
+    extra = []
+    for root, _dirs, files in os.walk(repo):
+        for fn in files:
+            rel = os.path.relpath(os.path.join(root, fn), repo)
+            if fn.endswith(".py") and rel not in listed:
+                extra.append(rel)
+    if bad:
+        out("FAIL", "release files changed or missing", ", ".join(sorted(bad)[:10]))
+    if extra:
+        out("FAIL", "code not in the release", ", ".join(sorted(extra)[:10]))
+    if not (bad or extra):
+        out("PASS", "wall release matches its manifest", "%d files" % len(listed))
+
+
 def audit_repo(repo, expect):
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        return audit_release(repo, expect)
     head = sh("git -C %s rev-parse --short HEAD" % repo).strip()
     branch = sh("git -C %s branch --show-current" % repo).strip()
     out("INFO", "wall repo", "%s branch=%s head=%s" % (repo, branch, head))
@@ -91,7 +139,7 @@ def audit_modules(repo):
     """Resolve every import of spatial_os.py with the sys.path the wall gets."""
     src = open(os.path.join(repo, "spatial_os.py")).read()
     home_on_path = "sys.path.insert(0, '/home/motibeam')" in src
-    env = service_env("motibeam.service")
+    env = service_env(WALL_UNIT)
     nousersite = env.get("PYTHONNOUSERSITE") == "1"
     probe = ("import sys,json; print(json.dumps(sys.path))")
     flags = ["-s"] if nousersite else []
@@ -213,7 +261,7 @@ def audit_switches(repo):
     for key in ("voice_input_enabled", "presence_enabled", "weather_enabled"):
         v = cfg.get(key, "(absent = off)")
         out("PASS" if v is not True else "WARN", "config %s" % key, str(v))
-    env = service_env("motibeam.service")
+    env = service_env(WALL_UNIT)
     want = {"MOTIBEAM_VOICE_INPUT_ENABLED": "false", "MOTIBEAM_PRESENCE_ENABLED": "false",
             "MOTIBEAM_WEATHER_ENABLED": "false", "PYTHONNOUSERSITE": "1"}
     for k, v in want.items():
@@ -252,6 +300,7 @@ def audit_transcripts():
 
 def audit_services():
     stock_ok = {"ancs4linux-advertising", "ancs4linux-observer", "motibeam-notification-bridge", "motibeam",
+                "motibeam-wall", "wireplumber", "pipewire",
                 "bluetooth", "ssh", "NetworkManager", "wpa_supplicant", "avahi-daemon", "cron", "dbus",
                 "systemd-journald", "systemd-logind", "systemd-timesyncd", "systemd-udevd", "polkit",
                 "lightdm", "getty@tty1", "user@1000", "accounts-daemon", "udisks2", "colord"}
@@ -271,8 +320,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo")
     ap.add_argument("--expect-commit")
+    ap.add_argument("--unit", default="motibeam.service")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    global WALL_UNIT
+    WALL_UNIT = a.unit
     out("INFO", "host", "%s %s" % (os.uname().nodename, sh("date -Is").strip()))
     repo = find_repo(a.repo)
     if repo:

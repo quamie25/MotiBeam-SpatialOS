@@ -1,0 +1,7 @@
+# MotiBeam Pilot 01: the Anker PowerConf S330 is used as a SPEAKER only.
+# Its capture PCM node becomes root-only (mode 0000, no group) and loses the
+# "uaccess" tag, so no desktop ACL grants the logged-in user access.
+# Playback nodes (pcm...p) are untouched.
+# Must sort after 70-uaccess.rules and before 73-seat-late.rules.
+# Remove: delete this file, `udevadm control --reload`, replug the S330.
+SUBSYSTEM=="sound", KERNEL=="pcmC[0-9]*D[0-9]*c", ATTRS{idVendor}=="291a", ATTRS{idProduct}=="3308", OWNER="root", GROUP="root", MODE="0000", TAG-="uaccess"

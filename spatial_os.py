@@ -199,11 +199,18 @@ def init_display(width, height):
     # Initialize audio mixer for voice tones — route to 3.5mm jack (card 2)
     import os as _os
     _os.environ['SDL_AUDIODRIVER'] = 'alsa'
-    _os.environ['AUDIODEV'] = 'hw:2,0'
+    # MOTIBEAM_AUDIO_DEVICE: an ALSA device name, or "default" for the system
+    # default output (on the Pi 5 pilot: PipeWire, which selects the S330 by
+    # name). Unset keeps the original behaviour (hw:2,0). Output only.
+    _audio_dev = _os.environ.get('MOTIBEAM_AUDIO_DEVICE', 'hw:2,0')
     try:
-        pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=1024, devicename='hw:2,0')
-        print("  ✓ Audio mixer initialized on hw:2,0")
+        if _audio_dev == 'default':
+            raise RuntimeError("system default output requested")
+        _os.environ['AUDIODEV'] = _audio_dev
+        pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=1024, devicename=_audio_dev)
+        print(f"  ✓ Audio mixer initialized on {_audio_dev}")
     except Exception as _me:
+        _os.environ.pop('AUDIODEV', None)
         try:
             pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=1024)
             print("  ✓ Audio mixer initialized (default)")
