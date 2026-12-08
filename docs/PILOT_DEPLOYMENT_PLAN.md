@@ -1,0 +1,81 @@
+# Two-profile installation and Pilot 01 deployment plan
+
+Status: **plan only.** Nothing here has been run on either unit. The 12-09 Pi 4 runbook is unchanged
+([PRIVACY_VOICE_INPUT.md](PRIVACY_VOICE_INPUT.md)).
+
+## 1. One install, two profiles
+
+There is a single version-controlled install, `CLEAN_INSTALL.md`:
+- pinned OS and package versions;
+- code from a git commit into root-owned `/opt/motibeam`;
+- systemd units and drop-ins from `deploy/`;
+- `device_audit.py` as the acceptance gate.
+
+A **profile** is one config file plus one systemd drop-in. It never means a code fork.
+
+| Setting | Development edition (unit 01, Pi 4) | Accessibility pilot edition (unit 02 Pi 5; units 03–10) |
+|---|---|---|
+| `privacy_mode` (cards) | `full` allowed on the bench | `title` (no message body unless the household opts in) |
+| `voice_input_enabled` | `false` by default. `true` only for a bench test with owner approval, and only with the transcript-free pipeline | `false`, enforced by the drop-in |
+| `presence_enabled` (legacy 5555) | `false`. Allowed `true` only on an isolated bench network with owner approval, never on a household LAN | `false`, enforced |
+| CircleBeam v2 (future, authenticated) | Enabled for development once built | Off until it passes the test plan and the owner approves |
+| `weather_enabled` | Optional | `false` |
+| Microphone | Deauthorized (udev rule). Re-enable only for an approved test | Hardware deauthorized, or no microphone fitted |
+| Camera | None | None |
+| `PYTHONNOUSERSITE=1`, `UMask=0077` | Yes | Yes |
+| Remote access | SSH (keys); VNC allowed on the bench | SSH (keys) only; VNC and Pi Connect off (`remote_access.sh apply remote`) |
+| rpcbind, CUPS, ModemManager | May stay | Off (`remote_access.sh apply unused`, reversible) |
+| Extra realms (education, wellness, games) | All | Owner chooses per household |
+
+Implementation (small, prepared later):
+- `deploy/profiles/{dev,pilot}/notification_beam.example.json` and `deploy/profiles/{dev,pilot}/90-profile.conf`.
+- The existing `deploy/pilot01/` files become the pilot profile.
+- `device_audit.py --profile pilot` turns each pilot row above into a PASS/FAIL line.
+- The switches already exist; no new switch logic is needed except for CircleBeam v2.
+
+## 2. Never copy between devices
+
+- Bluetooth bonds (`/var/lib/bluetooth/*`) and the iPhone pairing. Each unit pairs fresh; the participant does this on their own phone.
+- SSH host keys. The image must regenerate them on first boot; check that fingerprints differ between units.
+- `authorized_keys`, Wi-Fi credentials, any password.
+- Future CircleBeam device keys. These are generated on the unit and never exported.
+- Notification logs, the dashboard state, `~/.local/state/motibeam/*`, evidence folders, `.bash_history`.
+- Household config: town, contacts, names, quiet hours.
+
+Mechanism:
+- Install from git plus config **examples**, never from a disk image of a used unit.
+- If a golden image is ever used, it is built from a fresh OS and cleaned before capture: `/etc/ssh/ssh_host_*` removed, `/var/lib/bluetooth` empty, `/etc/machine-id` truncated, no home data.
+
+## 3. Preserve the original prototypes
+
+- **Unit 01 (Pi 4):** stays on its card. The 12-09 deploy has a byte-identical rollback, and the live checkpoint is on `pilot01/live-checkpoint-20261208`.
+- **Unit 02 (Pi 5):**
+  - do not reinstall over its current card;
+  - after the read-only audit, power it off and remove the original card;
+  - label the card and store it;
+  - install the pilot edition on a **new** microSD.
+  - Rollback is "put the old card back". A new card is a small purchase, so it needs approval.
+
+## 4. Pilot 01 on the Pi 5: path and gates
+
+The Pi 4 keeps serving the participant until the Pi 5 has passed every gate. Only then does the phone move.
+
+| Gate | Work | Evidence to pass |
+|---|---|---|
+| G0 | Pi 5 read-only audit (`PI5_READONLY_AUDIT.md`) | Report shows microphone, camera, transcripts and listeners. Any stray voice or presence code is found |
+| G1 | Original card removed and stored; fresh card | Photo or label noted |
+| G2 | Clean install, pilot profile | `device_audit.py --profile pilot`: no FAIL; no 5555; no microphone; SSH host-key fingerprint differs from the Pi 4 |
+| G3 | Pi 5 compatibility | Wall renders at 1280×720 on the projector. Audible alert plays through HDMI or a USB speaker (no 3.5 mm jack on the Pi 5). `ancs4linux` services start. Throttle flags 0x0 under load |
+| G4 | Bench pairing with a **test** iPhone, if available, or the owner's phone | ANCS subscribed; test notifications appear with titles only |
+| G5 | Bluetooth baseline on the Pi 5, at least 24 h, same report tool as the Pi 4 | Report in `docs/RELIABILITY_*_pi5.md`. Compared with the Pi 4 baseline |
+| G6 | Move the participant | With the participant and owner: the participant pairs their phone to the Pi 5. The Pi 4's Bluetooth is switched off (not unpaired) so the two units do not compete. Unpairing from the Pi 4 needs separate approval |
+| G7 | Restart and reboot validation | Same as runbook steps 6–7, on the Pi 5 |
+
+## 5. Decision needed now: the Pi 4's role and the 12-09 deploy
+
+The 12-09 runbook deploys the **pilot** settings (presence off, VNC off) onto the Pi 4. The Pi 4 is now the engineering reference. It still serves the participant until G6.
+
+**Recommendation:** run the 12-09 deploy unchanged.
+- Every change in it is a privacy fix needed in both profiles (no home-directory imports, voice off, user site off, log mode).
+- Presence off is also correct for the development edition on a household LAN.
+- The Pi 4 switches to the development profile, VNC back on if wanted, only after the participant has moved to the Pi 5.
