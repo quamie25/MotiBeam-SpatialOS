@@ -15,7 +15,7 @@ Architecture: [CIRCLEBEAM_NETWORK_ARCHITECTURE.md](CIRCLEBEAM_NETWORK_ARCHITECTU
 Standard library only (`ssl`, `socket`, `json`, `threading`); no new dependency.
 Off unless `"circlebeam_v2_enabled": true` (JSON boolean) is in the config; `MOTIBEAM_CIRCLEBEAM_V2_ENABLED` can only switch it off. Refuses to listen on all interfaces unless explicitly allowed. Does not use the legacy port.
 
-## Tests: `python3 -m unittest tests.test_circlebeam_v2 -v` (24 tests)
+## Tests: `python3 -m unittest tests.test_circlebeam_v2 -v` (25 tests)
 
 Isolated simulated endpoints on 127.0.0.1, each with its own temporary identity, contacts and config.
 
@@ -25,7 +25,7 @@ Isolated simulated endpoints on 127.0.0.1, each with its own temporary identity,
 | Approval needs the on-screen code | wrong code refused |
 | **Mutual approval** | one-sided approval cannot link; both sides approved links |
 | **No unauthenticated connections** | unknown device, plain TCP, and a TLS client with no certificate are all refused, with no user-visible event |
-| Revocation | removes from the trust store (persisted); live link closed; reconnect refused |
+| Revocation | removes from the trust store (persisted); live link closed; reconnect refused; a revocation landing during a handshake (stale trust store) is refused by the post-handshake check |
 | **No auto-answer** | unanswered call times out; media consent never granted |
 | Consent only after a local action | callee consent only after Accept; caller only after the callee accepts; both withdrawn on End or peer drop |
 | Decline, busy, nudge | as specified |
@@ -47,7 +47,17 @@ Mutation checks (each must make a test fail):
 - switch ignored: 1;
 - revoked contacts left in the trust store: 1.
 
-Removing only the post-handshake `is_approved` check is **not** detected: it is a second layer behind the per-connection trust store, kept for the case of a revocation racing a handshake.
+- post-handshake approval check removed: 1. This gap was found at the 12-08 review and closed on 12-08 by the revocation-race test.
+
+2026-12-08 evening: 25/25 on the Mac and on the Pi 5 (TLS 1.3, RAM folder, removed afterwards).
+
+## Residential pilot
+
+CircleBeam stays **off on the Pilot 01 installation** until both of these are validated:
+- the wall integration;
+- the consent controls (pairing UI, microphone gate, on-screen indicator).
+
+`pilot_verify.py` FAILs if `circlebeam_v2_enabled` is true. The package is not part of the pilot release.
 
 ## Not done yet (next steps, each needs review)
 

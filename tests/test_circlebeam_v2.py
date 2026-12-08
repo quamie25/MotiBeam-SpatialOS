@@ -287,6 +287,30 @@ class Revocation(Base):
         self.assertNotIn(a.id.fingerprint, b.agent.conns)
 
 
+class RevocationRace(Base):
+    def test_revocation_during_handshake_is_caught_after_tls(self):
+        """The trust store is built when a connection arrives. If the contact is
+        revoked between that moment and the end of the handshake, TLS still
+        succeeds with the stale store; the post-handshake approval check must
+        then refuse the link (second layer)."""
+        a, b = self.unit("a"), self.unit("b")
+        a.approve(b)
+        fp_a = b.approve(a)
+        stale = b.contacts.approved_pems()           # snapshot includes A
+        host, port = b.start()
+        a.start()
+        b.contacts.revoke(fp_a)                       # revoked mid-handshake
+        b.contacts.approved_pems = lambda: stale      # the server still uses the old snapshot
+        try:
+            a.agent.connect(host, port, b.id.fingerprint)
+        except Refused:
+            pass
+        self.assertTrue(eventually(lambda: b.agent.rejected >= 1))
+        self.assertNotIn(fp_a, b.agent.conns)
+        self.assertTrue(eventually(lambda: b.id.fingerprint not in a.agent.conns, 2.0))
+        self.assertFalse(any(e[0] == "peer_connected" for e in b.drain()))
+
+
 class Schema(unittest.TestCase):
     def test_rejects_free_text_and_unknown(self):
         good = json.loads(protocol.make("NUDGE"))
