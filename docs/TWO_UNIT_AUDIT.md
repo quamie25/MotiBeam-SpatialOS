@@ -12,8 +12,8 @@ Neither unit was modified during this inventory.
 
 | Unit | Address | Proposed role |
 |---|---|---|
-| Unit 01: Raspberry Pi 4 | 192.168.1.203 | Original engineering reference: full Spatial OS, development, demos. Serves the Pilot 01 participant's iPhone until the Pi 5 passes its gates |
-| Unit 02: Raspberry Pi 5 | 192.168.1.156 (`motibeamos.local`) | Proposed Pilot 01 accessibility installation |
+| Unit 01: Raspberry Pi 4 | 192.168.1.203 | **Permanent development and demonstration unit.** Paired with the founder's personal iPhone (the test phone) |
+| Unit 02: Raspberry Pi 5 | 192.168.1.156 (`motibeamos.local`) | **Pilot 01 accessibility installation** (owner decision 12-08). The participant has not received equipment and has never paired a phone with either unit |
 | Unit 03 | (to be purchased) | See [UNIT_03_BOM.md](UNIT_03_BOM.md) |
 
 ## 1. Side-by-side inventory (confirmed)
@@ -34,7 +34,7 @@ Neither unit was modified during this inventory.
 | Microphone | Deauthorized at USB level plus udev rule | **S330 microphone present and authorized**. Capture PCM `pcmC2D0c` **closed**; ALSA capture status Stop; **no process holds a capture device**. No udev block | Needs a capture block that keeps playback; see §3 |
 | Camera | None | **None** (`rpicam-hello`: no cameras). `/dev/video19+` are SoC codec/ISP nodes; none open | |
 | Input | None attached | **Telink USB receiver** (wireless keyboard/mouse/remote) and the S330's HID buttons (volume, mute) | The Telink receiver can serve as the local Accept/Decline input |
-| Bluetooth | BCM4345C0 family, HCI 5.0. Paired with the participant's iPhone; baseline running | **Same chip (BCM4345C0, firmware 003.001.025).** `bluetooth.service` **disabled and inactive**; controller DOWN; **0 pairings**. The kernel reported the Broadcom **default** device address at boot | ANCS needs Bluetooth enabled. **Verify a unique controller address after enabling**: two units must not share the default |
+| Bluetooth | BCM4345C0 family, HCI 5.0. Paired with the founder's personal iPhone; baseline running | **Same chip (BCM4345C0, firmware 003.001.025).** `bluetooth.service` **disabled and inactive**; controller DOWN; **0 pairings**. The kernel reported the Broadcom **default** device address at boot | ANCS needs Bluetooth enabled. **Verify a unique controller address after enabling**: two units must not share the default |
 | Network | Wi-Fi; Ethernet down | Wi-Fi; Ethernet down | |
 | Listening ports | 22; 5555 legacy CircleBeam; 5900 wayvnc; 111 rpcbind; 631 local | **22; 5555 legacy CircleBeam (python3, all interfaces); 5900 wayvnc; 111 rpcbind**; mDNS | Same hardening as the Pi 4 |
 | Running services to review | wayvnc, rpcbind/nfs-blkmap, CUPS, ModemManager | **Same set**: wayvnc + wayvnc-control, rpcbind + nfs-blkmap, cups + cups-browsed, ModemManager | |
@@ -172,7 +172,7 @@ No blocker found. The Pi 5 has the same OS release, the same BlueZ, the same Blu
 | Transcripts stored | 211 journal lines (kept, per owner) + copies listed in `PRIVACY_VOICE_INPUT.md` | **0 found** |
 | Remote access hardening | Prepared, applies 12-09 | Same services running; not prepared on the unit |
 | Reproducibility | Checkpoint + deploy branch | Code matches a pushed commit; install not reproducible (autostart + disabled-but-looping service) |
-| **Overall for Pilot 01** | Serving the participant now | **Needs clean install, cooler, capture block, Bluetooth bring-up and a 24 h baseline** |
+| **Overall** | Development unit, working; founder's test phone | **Needs clean install, cooler, capture block, Bluetooth bring-up and a 24 h baseline** |
 
 ## 7. Recommended implementation sequence
 
@@ -183,10 +183,10 @@ No blocker found. The Pi 5 has the same OS release, the same BlueZ, the same Blu
 | 3 | Pi 5: shut down; label and store the original card; fit the cooler and the new card | Shutdown of the Pi 5 | 30 min |
 | 4 | Clean install, pilot profile, on the new card (deploy commit; ancs4linux pinned; privacy drop-in; S330 capture block A+B; one launcher). EEPROM update | Install on the new card | ½–1 day |
 | 5 | Acceptance: `device_audit.py` with no FAIL; tones on the S330; capture node not openable; unique Bluetooth address; under 75 °C under load | — | 1 h |
-| 6 | Bench-pair a test iPhone or the owner's phone; titles-only cards | — | 1 h |
+| 6 | Bench-pair the founder's test iPhone to the Pi 5; titles-only cards. Pi 4 Bluetooth **temporarily isolated** (stopped, not unpaired) only during same-phone tests | — | 1 h |
 | 7 | 24 h Bluetooth baseline on the Pi 5 | — | 24 h |
-| 8 | Move the participant: the participant pairs their phone to the Pi 5; turn off the Pi 4's Bluetooth (no unpairing without approval) | Owner + participant | 1 h |
-| 9 | Pi 4 switches to the development profile; CircleBeam v2 M1 between the units ([CIRCLEBEAM_TWO_UNIT_TEST_PLAN.md](CIRCLEBEAM_TWO_UNIT_TEST_PLAN.md)) | Dev profile | 3–5 days |
+| 8 | Handover: the participant pairs **their own** phone to the Pi 5 at installation (fresh bond). The founder's phone stays paired to the Pi 4, which stays fully operational | Owner + participant | 1 h |
+| 9 | Before handover: remove the founder's phone bond from the Pi 5 and reset its evaluation state (founder data never ships). Pi 4 continues as the development unit; CircleBeam v2 M1 between the units ([CIRCLEBEAM_TWO_UNIT_TEST_PLAN.md](CIRCLEBEAM_TWO_UNIT_TEST_PLAN.md)) | Dev profile | 3–5 days |
 
 ## 8. What to duplicate for more units
 

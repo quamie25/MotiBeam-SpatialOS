@@ -58,7 +58,7 @@ Mechanism:
 
 ## 4. Pilot 01 on the Pi 5: path and gates
 
-The Pi 4 keeps serving the participant until the Pi 5 has passed every gate. Only then does the phone move.
+Unit roles (owner decision 12-08): the Pi 4 is the permanent development and demonstration unit, paired with the founder's personal iPhone. The Pi 5 is the Pilot 01 installation. The participant has never paired a phone with either unit. Both units stay independently operational.
 
 | Gate | Work | Evidence to pass |
 |---|---|---|
@@ -66,16 +66,12 @@ The Pi 4 keeps serving the participant until the Pi 5 has passed every gate. Onl
 | G1 | Original card removed and stored; fresh card; **Active Cooler fitted** (no fan today; 81.8 °C peak in April) | Card labelled; cooler fitted |
 | G2 | Clean install, pilot profile: one systemd launcher (no desktop autostart), privacy drop-in, **S330 capture block** (udev capture-node mode 0000 + WirePlumber output-only profile; see TWO_UNIT_AUDIT §3) | `device_audit.py --profile pilot`: no FAIL; no 5555; capture node not openable by `motibeam`; SSH host-key fingerprint differs from the Pi 4 |
 | G3 | Pi 5 compatibility | Wall legible on the 1080p SGD SX8 projector (one display mode in `config.txt`). Tones play on the S330 selected by name, not `hw:2,0`. `bluetooth.service` enabled; **controller address unique** (it reported the Broadcom default at boot). `ancs4linux` services start. Throttle 0x0 and under 75 °C under load |
-| G4 | Bench pairing with a **test** iPhone, if available, or the owner's phone | ANCS subscribed; test notifications appear with titles only |
-| G5 | Bluetooth baseline on the Pi 5, at least 24 h, same report tool as the Pi 4 | Report in `docs/RELIABILITY_*_pi5.md`. Compared with the Pi 4 baseline |
-| G6 | Move the participant | With the participant and owner: the participant pairs their phone to the Pi 5. The Pi 4's Bluetooth is switched off (not unpaired) so the two units do not compete. Unpairing from the Pi 4 needs separate approval |
+| G4 | Bench pairing with the founder's test iPhone. The Pi 4's Bluetooth is **temporarily isolated** (service stopped, bond kept) for same-phone tests only, after the Pi 4 baseline and logger-only stage | ANCS subscribed; test notifications appear with titles only |
+| G5 | Independent 24 h reliability evaluation on the Pi 5, same report tool as the Pi 4 | Report in `docs/RELIABILITY_*_pi5.md`, compared with the Pi 4 baseline. Pi 4 Bluetooth restored afterwards |
+| G6 | Pre-handover reset: remove the founder's phone bond from the Pi 5; clear notification history, dashboard state and evaluation logs (`deploy/pi5/reset_for_handover.sh`) | `device_audit.py` and the reset script report 0 bonds and no history |
 | G7 | Restart and reboot validation | Same as runbook steps 6–7, on the Pi 5 |
+| G8 | Handover at the participant's home: the participant pairs their own phone (fresh bond) | Supervised; first notification shown |
 
-## 5. Decision needed now: the Pi 4's role and the 12-09 deploy
+## 5. The Pi 4 and the 12-09 deploy (decided)
 
-The 12-09 runbook deploys the **pilot** settings (presence off, VNC off) onto the Pi 4. The Pi 4 is now the engineering reference. It still serves the participant until G6.
-
-**Recommendation:** run the 12-09 deploy unchanged.
-- Every change in it is a privacy fix needed in both profiles (no home-directory imports, voice off, user site off, log mode).
-- Presence off is also correct for the development edition on a household LAN.
-- The Pi 4 switches to the development profile, VNC back on if wanted, only after the participant has moved to the Pi 5.
+The 12-09 runbook runs unchanged on the Pi 4 (owner, 12-08). Every change in it is a privacy fix both profiles need. The Pi 4 stays the permanent development and demonstration unit, paired with the founder's personal iPhone. Its Bluetooth is never permanently disabled; it is only stopped temporarily, bond kept, during same-phone tests of the Pi 5.
