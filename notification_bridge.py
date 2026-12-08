@@ -320,7 +320,14 @@ class Bridge:
                  pi_pipeline_ms=int((now - ns_rx) * 1000) if ns_rx else None)
 
         key = content_key(device, app_id, title, body)
-        if self.shown_ids.get(nid) == key or self.seen.check_and_add(key):
+        # A ringing call is always new: the same caller ringing again within
+        # the dedupe window must still reach the wall (seen live 2026-12-07:
+        # second test call dropped as duplicate). Only the per-id check applies.
+        if is_call:
+            dup = self.shown_ids.get(nid) == key
+        else:
+            dup = self.shown_ids.get(nid) == key or self.seen.check_and_add(key)
+        if dup:
             self.status["duplicates"] += 1
             log("duplicate dropped: id=%d app=%s" % (nid, app))
             metric("duplicate", **m)

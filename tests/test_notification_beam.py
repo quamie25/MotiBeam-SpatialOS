@@ -89,6 +89,14 @@ class BridgeTests(unittest.TestCase):
                                  body="Incoming Call", name="Phone"))
         self.assertEqual(spool()[-1]["category"], "call")
 
+    def test_same_caller_rings_again_is_shown(self):
+        mk = lambda i: notif(i, app_id="com.apple.mobilephone", title="Bob",
+                             body="Incoming Call", name="Phone")
+        self.assertIsNotNone(self.b.handle_show(mk(20)))
+        self.assertIsNotNone(self.b.handle_show(mk(21)))
+        self.assertIsNone(self.b.handle_show(mk(21)))  # same id resent
+        self.assertEqual(len(spool()), 2)
+
     def test_active_call_not_shown(self):
         d = notif(7, app_id="com.apple.mobilephone", title="Bob",
                   body="Active call", name="Phone")
