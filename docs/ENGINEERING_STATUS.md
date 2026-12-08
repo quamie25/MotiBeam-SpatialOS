@@ -8,7 +8,7 @@ Evidence labels: **REAL** = observed with the participant's real iPhone.
 **SIM** = simulated (unit tests / fake observer). Nothing is reported as
 passing without one of these. All metrics are metadata only (no message text).
 
-Last updated: 2026-12-08 10:25 CST.
+Last updated: 2026-12-08 10:45 CST.
 
 ## Checkpoint log
 
@@ -26,6 +26,7 @@ Last updated: 2026-12-08 10:25 CST.
 | 12-08 08:45 | Live remote display monitor (Mac + iPhone, HTTPS, 1-3 fps), measured Pi impact, monitoring periods in the report; spontaneous disconnect 08:38 during the 3 fps test (open) | docs/tools only |
 | 12-08 10:10 | Next-generation wall UI prototypes (Ambient, Accessibility, Spatial OS) on branch `ui-next`, not deployed; second ~30-min phone absence 08:38-09:08 | ui-next 9e72e7f |
 | 12-08 10:25 | Review response 2: UI refinements (Recent, offline banner, opt-in name/preview examples); live cards follow dashboard visibility (V0.2.2); HCI disconnect-reason logger prepared; device-isolation audit; disconnect timeline | ui-next 34ff68c, v0.2.2-proposed e38811c |
+| 12-08 10:45 | Bluetooth reliability investigation (read-only): Pi re-advertises within 5 s but at 1280 ms, not on Apple's interval list; ranked hypotheses and post-baseline test plan in `docs/BT_RELIABILITY_INVESTIGATION.md` | docs only |
 
 Builds are recorded in the `bridge_start` metric (from `/opt/motibeam/VERSION`,
 written by install.sh), so every report can be split by build.
@@ -192,7 +193,7 @@ cycles excluded below). Times CST.
 | 10:13:09 | 10:14:17 | 68 s | 4 s after reconnecting |
 | 10:16:54 | still down at 10:19 | | |
 
-Findings so far:
+Full investigation: `docs/BT_RELIABILITY_INVESTIGATION.md` (12-08 10:45). Findings so far:
 * Only one absence is a clean ~30 min (07:06). The 08:38 one is 25 min to a
   failed 5 s connection, then 5 min more. So there is no fixed 30-minute
   cycle in the data; two long absences of similar length is the observation.
