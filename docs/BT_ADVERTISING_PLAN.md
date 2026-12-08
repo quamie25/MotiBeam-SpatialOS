@@ -14,6 +14,8 @@ approval. Background and hypotheses: `docs/BT_RELIABILITY_INVESTIGATION.md`.
 | `deploy/notification-beam/systemd/motibeam-hci-logger.service` | Runs it as `motibeam` with only CAP_NET_RAW, Nice=10, read-only system. |
 | `deploy/notification-beam/ancs4linux-adv-apple.patch` | Incremental patch on top of the deployed `ancs4linux-motibeam.patch`: two-phase reconnect advertising. |
 | `deploy/notification-beam/systemd/ancs4linux-advertising-adv.conf` | Drop-in that selects the advertising mode (and is the fast rollback switch). |
+| `tools/adv_guard.py`, `systemd/motibeam-adv-guard.{service,timer}` | Automatic rollback guard (below). |
+| `tools/adv_timing_scan.swift`, `tools/build_adv_timing_scan.sh` | Independent over-the-air timing measurement from the Mac. |
 | `tools/reliability_report.py` | New lines: failed connection attempts, absence buckets against the target, effective controller advertising interval and on-time. |
 
 ## Exact-interval analysis (Apple QA1931)
@@ -68,7 +70,7 @@ start-up), so a typo cannot silently fall back to a rounded value.
   (the 152.5 ms route).
 
 Why 760 ms first: it is exact through the normal interface, changes nothing
-else on the adapter, and needs no bluetoothd restart. 152.5 ms (main.conf) is
+else on the adapter, and needs no bluetoothd restart. 152.5 ms (main.conf) is not authorized; it
 the faster option and is kept as a separate, later step; 1285 ms is the
 low-power fallback if 760 ms shows a radio or Wi-Fi cost.
 
@@ -81,44 +83,79 @@ old `/reconnect` advert. The patch applies cleanly to the deployed base
 (a428bbd + ancs4linux-motibeam.patch). **Not yet tested against the real
 adapter or a real iPhone.**
 
-## Implementation sequence (each step after approval)
+## Implementation sequence (approved 2026-12-08 review of 91bd971)
 
-Results of each phase are reported separately with
-`reliability_report.py --since … --until …`; phases do not overlap.
+Each stage has its own document and its own report window
+(`reliability_report.py --since … --until …`); stages never overlap.
 
-0. **Baseline ends** (about 2026-12-09 08:12). Archive evidence, produce the
-   24 h report. No change before this.
-1. **Logger only** (at least 12 h). Install the logger; nothing else changes.
-   This measures reason codes and confirms the effective advertising interval
-   (expected 1280 ms) under the current behaviour.
+| Stage | Window | Document |
+|---|---|---|
+| 0 Baseline (V0.2.1, unchanged) | 12-08 08:11 → 12-09 ~08:12 | `docs/RELIABILITY_2026-12-09_v021_24h.md` |
+| 1 Logger only | ≥ 12 h after install | `docs/BT_STAGE1_LOGGER_ONLY.md` |
+| 2 Advertising 20 ms / 30 s → 760 ms | 24 h where practical | `docs/BT_STAGE2_ADV_760.md` |
+
+0. **Baseline ends.** Archive evidence (journals, state files) to
+   `~/backups/evidence-…`, generate the 24 h report. No change before this.
+1. **Logger only.** Install the logger; nothing else changes.
    ```
    sudo install -D -m644 tools/hci_link_logger.py /opt/motibeam/hci_link_logger.py
    sudo cp deploy/notification-beam/systemd/motibeam-hci-logger.service /etc/systemd/system/
    sudo systemctl daemon-reload && sudo systemctl enable --now motibeam-hci-logger
    ```
-2. **Advertising change: 20 ms → 760 ms** (at least 12 h, ideally 24 h).
-   Backup first, then install from the tested worktree on the Pi
-   (`~/wt-ancs4linux-adv`, branch `motibeam-adv-apple`), restart only the
-   advertising daemon (the observer and bridge keep running; restarting the
-   advertiser does not touch an up link).
+   Confirms, on the first natural drop: the interval **commanded** to the
+   controller (expected 2048 slots = 1280 ms) and the controller's **response**
+   (Command Complete status). Separately, `tools/adv_timing_scan.swift` on the
+   Mac **measures** the over-the-air advert spacing when the Pi is
+   advertising. Commanded/accepted and measured are reported separately.
+2. **Go / no-go for the advertising change.** Proceed only if stage 1 shows:
+   logger stable (no service problems, CPU impact negligible), adverts
+   commanded and accepted after drops, and no finding that makes advertising
+   irrelevant (for example drops only while the link is never lost from the
+   Pi's side). Low Power Mode and phone placement are **not** assumed either
+   way; they are unconfirmed.
+3. **Advertising change: 20 ms for 30 s → 760 ms**, with the rollback guard.
    ```
    sudo tar czf ~/backups/ancs4linux-site-$(date +%Y%m%d-%H%M).tgz -C /opt/ancs4linux/venv/lib/python3.13/site-packages ancs4linux
    git -C ~/wt-ancs4linux-adv checkout -q motibeam-adv-apple
    sudo /opt/ancs4linux/venv/bin/python -m pip install -q --no-deps --upgrade ~/wt-ancs4linux-adv
    sudo install -D -m644 deploy/notification-beam/systemd/ancs4linux-advertising-adv.conf \
      /etc/systemd/system/ancs4linux-advertising.service.d/adv.conf
+   sudo install -D -m644 tools/adv_guard.py /opt/motibeam/adv_guard.py
+   install -m600 <thresholds> ~/.local/state/motibeam/adv_guard.json
+   sudo cp deploy/notification-beam/systemd/motibeam-adv-guard.{service,timer} /etc/systemd/system/
    sudo systemctl daemon-reload && sudo systemctl restart ancs4linux-advertising
+   sudo systemctl enable --now motibeam-adv-guard.timer
    ```
-   Check: journal shows `reconnect advert: 20 ms for 30 s, then 760 ms`; on the
-   next drop the logger shows 32/32 slots, then 1216/1216 slots.
-3. **Optional: 152.5 ms** (only if step 2 helps but absences are still over
-   the target). Back up `main.conf`; set `[LE] MinAdvertisementInterval=244`,
-   `MaxAdvertisementInterval=244`; set `MOTIBEAM_ADV_SLOW_MS=0`; restart
-   bluetoothd once (drops the link; the phone must reconnect); verify 244/244
-   slots in the logger and debugfs.
-4. Later, only if measurements support it (each a separate phase): connection
-   parameters, battery plugin, Wi-Fi coexistence. Supervision timeout, the
-   battery plugin and Wi-Fi are **not** changed without data.
+   Only the advertising daemon restarts; the observer, the bridge and an up
+   phone link are untouched. Verify: journal shows `reconnect advert: 20 ms for
+   30 s, then 760 ms`; on the next drop the logger shows 32/32 slots accepted,
+   then 1216/1216 slots accepted; the Mac scan shows the spacing change.
+4. **Evaluate 24 h**, comparing equivalent daytime and overnight periods with
+   the baseline (same clock hours) as well as the whole windows.
+
+**Not authorized without further review:** the 152.5 ms main.conf route,
+connection supervision timeout changes, disabling Bluetooth components
+(including the battery plugin), Wi-Fi changes.
+
+## Automatic rollback (`tools/adv_guard.py`, timer every 60 s)
+
+Active only while the drop-in says `MOTIBEAM_ADV_MODE=apple`. On any trigger it
+saves the evidence to `~/backups/adv-rollback-<time>/`, switches the drop-in to
+`MOTIBEAM_ADV_MODE=default` (today's behaviour), restarts only
+`ancs4linux-advertising`, appends `auto_rollback` with the reasons to
+`adv_experiment.jsonl`, and disables its own timer.
+
+| Trigger | Rule (thresholds in `adv_guard.json`, set from stages 0–1) |
+|---|---|
+| Service instability | advertising or observer daemon inactive 3 checks running, or > 3 restarts since start |
+| Advertising failure | link down > 90 s with no advertising enable sent after the drop; ≥ 3 advertising commands rejected by the controller; ≥ 5 register/sync errors in the daemon journal |
+| Reliability regression | any absence longer than the baseline's worst plus margin; after 6 h, disconnects or failed connection attempts per hour above 2× the baseline rate (and above a floor) |
+
+Tested: decision rules on synthetic data (healthy, advertising failure, no
+logger, rejected commands, long absence, inactive, restarts, rate regression,
+daemon errors), and an end-to-end rollback rehearsal against temporary files
+with systemctl captured (drop-in rewritten, only the advertising daemon
+restarted, timer disabled, evidence saved, then idle).
 
 ## Measurements per phase
 
@@ -130,7 +167,9 @@ Results of each phase are reported separately with
 | Notification availability | time-weighted ANCS-subscribed %, connect → subscribed latency |
 | Failed connection attempts | connect dropped within 15 s without ANCS subscribing |
 | Dashboard synchronisation | connect → sync complete, complete vs incomplete syncs |
-| CPU and radio impact | health samples (CPU, RSS per unit); logger advertising on-time %; Wi-Fi signal and throughput spot check during the fast phase |
+| Advertising commanded / accepted | logger `adv_params`, `adv_enable`, `adv_cmd_result` |
+| Advertising over the air | `tools/adv_timing_scan.swift` on the Mac (gap distribution), during natural drops |
+| CPU and radio impact | health samples (CPU, RSS per unit); logger advertising on-time %; Wi-Fi signal spot check during the fast phase |
 
 Success target (from the investigation): median absence under 1 minute and no
 absence over 10 minutes, with no rise in failed attempts or Wi-Fi problems.
@@ -140,7 +179,7 @@ absence over 10 minutes, with no rise in failed attempts or Wi-Fi problems.
 | What | Fast | Full |
 |---|---|---|
 | Advertising change | Set `MOTIBEAM_ADV_MODE=default` in the drop-in, `daemon-reload`, restart `ancs4linux-advertising`: identical to today's behaviour. | `sudo rm /etc/systemd/system/ancs4linux-advertising.service.d/adv.conf`; `git -C ~/wt-ancs4linux-adv checkout motibeam-base-5ff110d`; `sudo …/pip install --no-deps --upgrade ~/wt-ancs4linux-adv`; restart `ancs4linux-advertising` (or untar the site-packages backup). |
-| main.conf (step 3) | Restore the backup, restart bluetoothd. | Same. |
+| Guard | `sudo systemctl disable --now motibeam-adv-guard.timer` | Also remove both units and `/opt/motibeam/adv_guard.py`. |
 | Logger | `sudo systemctl disable --now motibeam-hci-logger` | Also remove the unit and `/opt/motibeam/hci_link_logger.py`. |
 
 None of these touches the bond, pairing, the observer, the bridge or the wall UI.

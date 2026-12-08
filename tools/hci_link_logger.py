@@ -16,6 +16,11 @@ long advertising is on:
     LE Set Advertising Parameters (0x2006)       min/max interval, type
     LE Set Extended Advertising Params (0x2036)  min/max interval, type
     LE Set (Extended) Advertising Enable          on/off
+    Command Complete / Status for those commands  controller's status code
+
+These are what the host COMMANDED and what the controller ACCEPTED. They are
+not an over-the-air measurement; tools/adv_timing_scan.py measures that from
+a second device.
 
 Every other packet (ACL data, i.e. ANCS notification content, other commands,
 other events) is discarded unread. Advertising data itself is not recorded. No Bluetooth addresses are recorded. Output is
@@ -57,6 +62,10 @@ REASONS = {
 }
 
 
+ADV_OPS = {0x2006: "adv_params", 0x2036: "ext_adv_params",
+           0x200A: "adv_enable", 0x2039: "ext_adv_enable"}
+
+
 def parse_event(evt):
     """HCI event bytes (code, plen, params) -> dict, or None to discard."""
     if len(evt) < 2:
@@ -70,6 +79,17 @@ def parse_event(evt):
         status, handle, enabled = struct.unpack_from("<BHB", p)
         return {"event": "encryption", "status": status, "handle": handle & 0x0FFF,
                 "enabled": enabled}
+    if code == 0x0E and len(p) >= 4:                       # Command Complete
+        op, status = struct.unpack_from("<HB", p, 1)
+        if op in ADV_OPS:
+            return {"event": "adv_cmd_result", "cmd": ADV_OPS[op], "status": status,
+                    "ok": status == 0}
+        return None
+    if code == 0x0F and len(p) >= 4:                       # Command Status
+        status, _n, op = struct.unpack_from("<BBH", p)
+        if op in ADV_OPS and status:
+            return {"event": "adv_cmd_result", "cmd": ADV_OPS[op], "status": status, "ok": False}
+        return None
     if code == 0x3E and p:                                 # LE Meta
         sub, q = p[0], p[1:]
         if sub in (0x01, 0x0A):                            # (Enhanced) Connection Complete
@@ -198,6 +218,13 @@ def selftest():
     assert adv[2]["ext"] and adv[2]["min_ms"] == 760.0 and adv[2]["adv_type"] == "connectable"
     assert adv[3] == {"event": "adv_enable", "ext": False, "enabled": 1, "hci": 0}, adv[3]
     assert adv[4] is None
+    cc_ok = mon(bytes([0x0E, 4, 1]) + struct.pack("<HB", 0x2006, 0x00))
+    cc_bad = mon(bytes([0x0E, 4, 1]) + struct.pack("<HB", 0x2006, 0x12))
+    cc_other = mon(bytes([0x0E, 4, 1]) + struct.pack("<HB", 0x0C03, 0x00))   # Reset: dropped
+    res = [parse_monitor(p) for p in (cc_ok, cc_bad, cc_other)]
+    assert res[0]["cmd"] == "adv_params" and res[0]["ok"], res[0]
+    assert res[1]["status"] == 0x12 and not res[1]["ok"], res[1]
+    assert res[2] is None
     out = [parse_monitor(p) for p in (disc, conn, acl)]
     assert out[0]["reason_name"] == "connection_timeout", out[0]
     assert out[1]["event"] == "connect" and out[1]["interval_ms"] == 30.0 and out[1]["timeout_ms"] == 720

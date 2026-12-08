@@ -226,7 +226,7 @@ def main():
     # Effective controller advertising, from the HCI commands the kernel sent
     # (tools/hci_link_logger.py): verifies the interval actually in use.
     AV = [r for r in load(os.path.join(STATE, "hci_link.jsonl"), since - 3600, until)
-          if r.get("event") in ("adv_params", "adv_enable")]
+          if r.get("event") in ("adv_params", "adv_enable", "adv_cmd_result")]
     if AV:
         iv = Counter("%g-%g ms (%d-%d slots)" % (r["min_ms"], r["max_ms"], r["min_slots"], r["max_slots"])
                      for r in AV if r["event"] == "adv_params" and r["t"] >= since)
@@ -241,8 +241,13 @@ def main():
                 t_on = None
         if t_on is not None:
             on += now - t_on
-        w("- Advertising intervals set on the controller: %s. Advertising on %.1f%% of the window." % (
+        res = [r for r in AV if r["event"] == "adv_cmd_result" and r["t"] >= since]
+        w("- Advertising intervals commanded to the controller: %s. Advertising enabled %.1f%% of the window." % (
             dict(iv) or "none set in window", 100.0 * on / span))
+        w("- Controller responses to advertising commands: %d accepted, %d rejected %s. "
+          "(Commanded and accepted, not measured over the air: see tools/adv_timing_scan.swift.)" % (
+              sum(1 for r in res if r.get("ok")), sum(1 for r in res if not r.get("ok")),
+              dict(Counter("%s:0x%02x" % (r["cmd"], r["status"]) for r in res if not r.get("ok")))))
     else:
         w("- Advertising parameters: not captured (HCI link logger not running in this window).")
     if windows:

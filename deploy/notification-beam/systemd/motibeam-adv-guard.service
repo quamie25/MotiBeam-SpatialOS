@@ -1,0 +1,11 @@
+# MotiBeam: automatic rollback guard for the reconnect-advertising experiment.
+# PREPARED, NOT INSTALLED. Installed together with the experiment; see
+# docs/BT_ADVERTISING_PLAN.md. It disables its own timer after a rollback.
+[Unit]
+Description=MotiBeam advertising experiment rollback guard
+After=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/motibeam/adv_guard.py --check
+Nice=10
