@@ -234,6 +234,12 @@ def init_display(width, height):
 class MotiBeamOS:
     def __init__(self, width=SCREEN_WIDTH, height=SCREEN_HEIGHT):
         self.screen = init_display(width, height)
+        try:
+            from notification_cards import NotificationCards
+            self.notification_cards = NotificationCards()
+        except Exception as _e:
+            self.notification_cards = None
+            print(f"[notif] card hook disabled: {_e}", flush=True)
         actual = self.screen.get_size()
         self.width  = actual[0]
         self.height = actual[1]
@@ -4415,6 +4421,9 @@ class MotiBeamOS:
                     pass
                 self._ticker_last_update = _tloop.time()
 
+            if getattr(self, 'notification_cards', None):
+                try: self.notification_cards.draw(self.screen)
+                except Exception: pass
             pygame.display.flip()
             self.clock.tick(30)
 
