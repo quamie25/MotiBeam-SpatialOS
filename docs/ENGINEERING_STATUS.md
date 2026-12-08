@@ -473,6 +473,11 @@ periods separately, as well as the full window. The post-change period has
 lower CPU load because Vosk no longer runs. Details are in
 `docs/PRIVACY_VOICE_INPUT.md` on branch `privacy/voice-input-off`.
 
+**Pilot 01 decision (12-08 review):** CircleBeam presence is OFF on the pilot
+Pi. The deploy branch is `pilot01/privacy-deploy` (deploy commit 21dd093). The
+readiness report is `docs/PILOT01_READINESS.md` on that branch: overall
+PARTIAL until the 12-09 deploy and reboot validation.
+
 **12-09 order (owner-approved):**
 1. baseline ends; raw snapshot; 24 h report (full, pre-change and post-change);
 2. privacy-safe export (`tools/privacy_safe_export.py`, trial gate PASS on 12-08);
