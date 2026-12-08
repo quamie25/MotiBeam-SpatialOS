@@ -2,6 +2,7 @@
 """Unattended reliability report for Notification Beam (metadata only).
 
     python3 tools/reliability_report.py --hours 24 [--out docs/RELIABILITY_<date>.md]
+    python3 tools/reliability_report.py --since "2026-12-07 21:11" --until "2026-12-08 12:00"
 
 Inputs: ~/.local/state/motibeam/health.jsonl (5-min snapshots),
 ~/.local/state/motibeam/delivery_metrics.jsonl (events), and journal error
@@ -18,7 +19,16 @@ from collections import Counter
 STATE = os.path.expanduser("~/.local/state/motibeam")
 
 
-def load(path, since):
+def parse_when(v):
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except ValueError:
+        return time.mktime(time.strptime(v, "%Y-%m-%d %H:%M"))
+
+
+def load(path, since, until=None):
     out = []
     for p in (path + ".1", path):
         try:
@@ -28,7 +38,7 @@ def load(path, since):
                         r = json.loads(line)
                     except ValueError:
                         continue
-                    if r.get("t", 0) >= since:
+                    if r.get("t", 0) >= since and (until is None or r.get("t", 0) < until):
                         out.append(r)
         except OSError:
             pass
@@ -48,10 +58,14 @@ def hm(t):
     return time.strftime("%a %H:%M", time.localtime(t))
 
 
-def journal_count(unit, since, pattern):
+def journal_count(unit, since, pattern, until=None):
     try:
-        out = subprocess.run(["journalctl", "-u", unit, "--since", "@%d" % since, "-o", "cat",
-                              "--no-pager"], capture_output=True, text=True, timeout=60).stdout
+        cmd = ["journalctl", "-u", unit, "--since", "@%d" % since, "-o", "cat", "--no-pager"]
+        if until:
+            cmd += ["--until", "@%d" % until]
+        if os.geteuid() != 0:
+            cmd = ["sudo", "-n"] + cmd  # system unit logs need root or systemd-journal
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout
         return sum(1 for line in out.splitlines() if pattern in line)
     except Exception:
         return None
@@ -60,12 +74,16 @@ def journal_count(unit, since, pattern):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", type=float, default=24)
+    ap.add_argument("--since", help="epoch or 'YYYY-MM-DD HH:MM' (overrides --hours)")
+    ap.add_argument("--until", help="epoch or 'YYYY-MM-DD HH:MM' (default now)")
     ap.add_argument("--out")
     a = ap.parse_args()
-    now = time.time()
-    since = now - a.hours * 3600
-    H = load(os.path.join(STATE, "health.jsonl"), since)
-    M = load(os.path.join(STATE, "delivery_metrics.jsonl"), since)
+    until = parse_when(a.until)
+    now = until or time.time()
+    since = parse_when(a.since) or now - a.hours * 3600
+    a.hours = (now - since) / 3600
+    H = load(os.path.join(STATE, "health.jsonl"), since, until)
+    M = load(os.path.join(STATE, "delivery_metrics.jsonl"), since, until)
     ev = Counter(r["event"] for r in M)
     L = []
     w = L.append
@@ -73,6 +91,9 @@ def main():
     w("")
     w("Window: %s -> %s (%.1f h requested). Generated %s. Metadata only." % (
         hm(H[0]["t"]) if H else hm(since), hm(now), a.hours, time.strftime("%Y-%m-%d %H:%M")))
+    w("")
+    builds = [(r["t"], r.get("build") or "pre-V0.2.1 (no marker)") for r in M if r["event"] == "bridge_start"]
+    w("Bridge starts (build): %s" % (", ".join("%s %s" % (hm(t), b) for t, b in builds) or "none in window"))
     w("")
 
     # ---------------- coverage
@@ -97,9 +118,9 @@ def main():
                                                (max(rs) - min(rs)) if rs else "-", max(rss) if rss else "-"))
     w("")
     w("Observer journal: %s tracebacks, %s forced reconnects (ATT watchdog), %s Control Point write errors." % (
-        journal_count("ancs4linux-observer", since, "Traceback"),
-        journal_count("ancs4linux-observer", since, "forcing reconnect"),
-        journal_count("ancs4linux-observer", since, "Control Point write")))
+        journal_count("ancs4linux-observer", since, "Traceback", until),
+        journal_count("ancs4linux-observer", since, "forcing reconnect", until),
+        journal_count("ancs4linux-observer", since, "Control Point write", until)))
     w("")
 
     # ---------------- link
@@ -120,16 +141,33 @@ def main():
         elif r["event"] == "ancs_subscribed" and last_conn:
             lat.append(r["t"] - last_conn)
             last_conn = None
-    w("- Reconnect -> ANCS subscribed (s): %s" % dist(lat))
+    w("- Notification readiness, reconnect -> ANCS subscribed (s): %s" % dist(lat))
+    full, last_conn = [], None
+    for r in M:
+        if r["event"] == "bt_connected":
+            last_conn = r["t"]
+        elif r["event"] == "sync_complete" and last_conn:
+            full.append(r["t"] - last_conn)
+            last_conn = None
+    w("- Full dashboard sync, reconnect -> sync complete (s): %s" % dist(full))
     w("- ATT down events: %d. Observer down/up: %d/%d." % (ev["att_down"], ev["observer_down"], ev["observer_up"]))
     w("")
 
     # ---------------- sync
     S = [r for r in M if r["event"] == "sync_complete"]
     w("## Reconnect replay (pending resync)")
-    w("- Syncs started/completed: %d/%d. Complete (all details fetched): %d. Incomplete: %d." % (
-        ev["sync_started"], len(S), sum(1 for r in S if r.get("complete")),
+    A = [r for r in M if r["event"] == "sync_aborted"]
+    w("- Syncs started/completed/aborted: %d/%d/%d. Complete (all details fetched): %d. Incomplete: %d." % (
+        ev["sync_started"], len(S), len(A), sum(1 for r in S if r.get("complete")),
         sum(1 for r in S if not r.get("complete"))))
+    started = ev["sync_started"]
+    w("- Resync success rate (complete / started): %s" % (
+        "%.0f%%" % (100.0 * sum(1 for r in S if r.get("complete")) / started) if started else "n/a"))
+    w("- Confidence: %s" % dict(Counter(r.get("confidence", "n/a (pre-V0.2.1)") for r in S)))
+    w("- Control Point requests sent per sync: %s" % dist(
+        [(r.get("requests") or {}).get("sent") for r in S]))
+    w("- Replayed items fetched in detail per sync: %s" % dist([r.get("detailed") for r in S]))
+    w("- Aborted syncs: requests dropped on disconnect: %s" % dist([r.get("dropped_requests") for r in A]))
     w("- Replay size: %s" % dist([r.get("replayed") for r in S]))
     w("- Subscribe -> synced (s): %s" % dist([r.get("took_s") for r in S]))
     req = Counter()

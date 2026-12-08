@@ -188,7 +188,8 @@ class BridgeTests(unittest.TestCase):
 
 def dash():
     if not os.path.exists(nb.DASH_FILE):
-        return {"counts": {"missed_call": 0, "voicemail": 0, "message": 0, "other": 0}}
+        return {"counts": {"missed_call": 0, "voicemail": 0, "message": 0, "social": 0,
+                           "other": 0}}
     with open(nb.DASH_FILE) as f:
         return json.load(f)
 
@@ -215,12 +216,123 @@ class PendingStoreTests(unittest.TestCase):
         self.b = nb.Bridge()
         self.b.seen = nb.Seen(nb.SEEN_FILE)
 
-    def sync(self, *items, complete=True):
+    def sync(self, *items, complete=True, forced=True, undetailed=None):
         self.b.handle_sync({"state": "started", "device_handle": "/x"})
         for d in items:
             self.b.handle_show(d)
-        self.b.handle_sync({"state": "complete", "complete": complete,
-                            "replayed": len(items), "missing_details": 0})
+        und = undetailed or {}
+        self.b.handle_sync({"state": "complete", "complete": complete, "forced": forced,
+                            "replayed": len(items) + sum(len(v) for v in und.values()),
+                            "missing_details": 0, "undetailed": und,
+                            "detail_categories": [1, 2, 3, 4]})
+
+    # ---- V0.2.1: classification
+    def test_social_app_is_not_a_message_by_default(self):
+        self.b.handle_show(notif(200, app_id="com.facebook.Facebook", name="Facebook"))
+        self.b.handle_show(notif(201, app_id="net.whatsapp.WhatsApp", name="WhatsApp"))
+        c = dash()["counts"]
+        self.assertEqual((c["message"], c["social"]), (1, 1))
+
+    def test_social_as_messages_opt_in(self):
+        cfg(dashboard_social_as_messages=True)
+        self.b.handle_show(notif(202, app_id="com.burbn.barcelona", name="Threads"))
+        self.assertEqual(dash()["counts"]["message"], 1)
+
+    def test_messaging_allowlist_configurable(self):
+        cfg(messaging_apps=["com.example.chat"])
+        self.b.handle_show(notif(203, app_id="com.example.chat", name="Chat"))
+        self.b.handle_show(notif(204, app_id="net.whatsapp.WhatsApp", name="WhatsApp"))
+        c = dash()["counts"]
+        self.assertEqual((c["message"], c["social"]), (1, 1))
+
+    def test_config_change_reclassifies_stored_items(self):
+        self.b.handle_show(notif(205, app_id="com.facebook.Facebook", name="Facebook"))
+        self.assertEqual(dash()["counts"]["message"], 0)
+        cfg(dashboard_social_as_messages=True)
+        self.b.write_dashboard()
+        self.assertEqual(dash()["counts"]["message"], 1)
+
+    def test_non_social_category_is_other(self):
+        self.b.handle_show(notif(206, app_id="com.google.Gmail", name="Gmail", category=6))
+        self.assertEqual(dash()["counts"]["other"], 1)
+
+    # ---- V0.2.1: undetailed replay items
+    def test_undetailed_items_counted_and_removable(self):
+        self.sync(undetailed={"6": [301, 302], "7": [303]})
+        c = dash()["counts"]
+        self.assertEqual((c["other"], c["message"]), (3, 0))
+        self.b.handle_dismiss(302)
+        self.assertEqual(dash()["counts"]["other"], 2)
+        self.assertTrue([r for r in metrics() if r["event"] == "pending_cleared"
+                         and r.get("undetailed")])
+
+    def test_undetailed_replaced_each_sync(self):
+        self.sync(undetailed={"6": [301, 302]})
+        self.sync(undetailed={"6": [401]})
+        self.assertEqual(dash()["counts"]["other"], 1)
+
+    def test_live_other_item_pruned_when_replay_counts_it_undetailed(self):
+        self.b.handle_show(notif(207, app_id="com.google.Gmail", name="Gmail", category=6))
+        self.sync(undetailed={"6": [1207]})
+        self.assertEqual(dash()["counts"]["other"], 1)   # not double counted
+
+    def test_legacy_social_message_reclassified_on_match(self):
+        self.b.handle_show(notif(208, app_id="com.facebook.Facebook", name="Facebook",
+                                 title="F", date=FIXED_DATE))
+        it = self.b.store.items[0]
+        it["kind"] = "message"; it.pop("app_id"); it.pop("ancs_cat")   # pre-V0.2.1 record
+        self.sync(pre(1208, app_id="com.facebook.Facebook", name="Facebook", title="F"))
+        self.assertEqual((dash()["counts"]["message"], dash()["counts"]["social"]), (0, 1))
+
+    # ---- V0.2.1: sync confidence
+    def test_high_confidence_sync(self):
+        self.sync(pre(500))
+        self.assertEqual(dash()["link"]["confidence"], "high")
+
+    def test_unforced_sync_is_medium_and_prunes_on_second_absence(self):
+        self.b.handle_show(notif(501, title="A", date=FIXED_DATE))
+        self.sync(pre(1502, title="Z"), forced=False)     # A absent once
+        self.assertEqual(dash()["counts"]["message"], 2)
+        self.assertEqual(dash()["link"]["confidence"], "medium")
+        self.sync(pre(2502, title="Z"), forced=False)     # A absent twice
+        self.assertEqual(dash()["counts"]["message"], 1)
+
+    def test_suspicious_drop_keeps_items_one_round(self):
+        for i in range(12):
+            self.b.handle_show(notif(510 + i, title="T%d" % i, date=FIXED_DATE))
+        self.sync(pre(1510, title="T0"))                 # 1 of 12 replayed
+        d = dash()
+        self.assertEqual(d["counts"]["message"], 12)
+        self.assertEqual((d["link"]["state"], d["link"]["confidence"]), ("synced", "medium"))
+        self.sync(pre(2510, title="T0"))                 # absent twice: genuinely cleared
+        self.assertEqual(dash()["counts"]["message"], 1)
+        self.assertEqual(dash()["link"]["confidence"], "high")
+
+    def test_matched_item_resets_absence(self):
+        self.b.handle_show(notif(530, title="A", date=FIXED_DATE))
+        self.sync(pre(1531, title="Z"), forced=False)
+        self.sync(pre(1530, title="A"), pre(1532, title="Z"), forced=False)
+        self.sync(pre(2531, title="Z"), forced=False)
+        self.assertEqual(dash()["counts"]["message"], 2)   # A survives: absent once
+
+    def test_aborted_sync_prunes_nothing(self):
+        self.b.handle_show(notif(540, title="A", date=FIXED_DATE))
+        self.sync(pre(1540, title="A"), undetailed={"6": [601]})
+        self.b.handle_sync({"state": "started"})
+        self.b.handle_sync({"state": "aborted", "reason": "disconnected",
+                            "dropped_requests": 40, "replayed": 3})
+        d = dash()
+        self.assertEqual((d["counts"]["message"], d["counts"]["other"]), (1, 1))
+        self.assertEqual(d["link"]["confidence"], "low")
+        self.assertTrue([r for r in metrics() if r["event"] == "sync_aborted"])
+        self.b.handle_sync({"state": "started"})          # next session: old ids invalid
+        self.sync(pre(2540, title="A"), undetailed={"6": [2601]})
+        self.assertEqual((dash()["counts"]["message"], dash()["counts"]["other"]), (1, 1))
+
+    def test_link_drop_lowers_confidence(self):
+        self.sync()
+        self.b.link("disconnected")
+        self.assertEqual(dash()["link"]["confidence"], "low")
 
     def test_fresh_message_pending_until_removed(self):
         self.b.handle_show(notif(1))
@@ -484,10 +596,50 @@ class DashboardRenderTests(unittest.TestCase):
             f.write("{not json")
         self.assertIsNone(self.draw())
 
+    def test_all_caught_up_needs_high_confidence(self):
+        st = nc.DashboardPanel.status_lines
+        self.assertTrue(st({"state": "synced", "confidence": "high"}, time.time())[3])
+        for c in ("medium", "low", None):
+            self.assertFalse(st({"state": "synced", "confidence": c}, time.time())[3], c)
+
+    def _labels(self, surf):
+        return surf is not None
+
+    def test_counts_from_bridge_include_undetailed(self):
+        self.write(show_other=True, counts={"message": 0, "other": 5, "social": 0},
+                   link={"state": "synced", "confidence": "high", "since": time.time(),
+                         "last_sync": time.time()})
+        p = nc.DashboardPanel(self.r._dashboard._font)
+        present = []
+        orig = p._kind_blocks
+        p._kind_blocks = lambda blocks, kd, *a: (present.append((kd[0], a[-1])), orig(blocks, kd, *a))
+        p.build(json.load(open(nb.DASH_FILE)), 720, time.time())
+        self.assertEqual(present, [("other", 5)])
+
+    def test_social_and_other_hidden_by_default(self):
+        now = time.time()
+        self.write(items=[{"kind": "social", "t": now}],
+                   counts={"social": 3, "other": 9, "message": 0},
+                   link={"state": "synced", "confidence": "high", "since": now, "last_sync": now})
+        p = nc.DashboardPanel(self.r._dashboard._font)
+        seen = []
+        orig = p._kind_blocks
+        p._kind_blocks = lambda blocks, kd, *a: (seen.append(kd[0]), orig(blocks, kd, *a))
+        p.build(json.load(open(nb.DASH_FILE)), 720, now)
+        self.assertEqual(seen, [])
+
+    def test_pending_messages_label_wraps_not_truncated(self):
+        p = nc.DashboardPanel(self.r._dashboard._font)
+        f = self.r._dashboard._font(60, True)
+        fit = lambda t, font, w: t
+        one = p._wrap_label("Pending messages", f, 290, (255, 255, 255), fit)
+        self.assertGreater(one.get_height(), f.get_linesize() * 1.5)   # two lines
+        self.assertLessEqual(one.get_width(), 290)
+
     def test_all_caught_up_only_when_synced(self):
         for state, trusted in (("synced", True), ("syncing", False), ("reconnecting", False),
                                ("disconnected", False), ("uncertain", False), ("unknown", False)):
-            self.assertEqual(nc.DashboardPanel.status_lines({"state": state}, time.time())[3],
+            self.assertEqual(nc.DashboardPanel.status_lines({"state": state, "confidence": "high"}, time.time())[3],
                              trusted, state)
 
     def test_panel_below_clock_and_above_ticker(self):

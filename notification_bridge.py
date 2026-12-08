@@ -65,12 +65,26 @@ METRICS_MAX_BYTES = 5 * 1024 * 1024
 # name only when the participant has opted into "names"). Never message text.
 DASH_FILE = os.path.join(STATE_DIR, "dashboard_state.json")
 DASH_MAX_ITEMS = 200
-# Messaging apps (ANCS category 4 "Social" also counts as a message).
+# Messaging apps: the only apps whose notifications count as "Pending
+# messages". ANCS category 4 ("Social") also covers Facebook, Threads,
+# Instagram etc.; those are "social" and hidden unless the config opts in
+# (seen live 2026-12-08: social apps inflated the message count).
+# Configurable as "messaging_apps" (bundle ids, case-insensitive).
 MESSAGE_APPS = (
     "com.apple.mobilesms", "net.whatsapp.whatsapp", "com.facebook.messenger",
     "org.whispersystems.signal", "ph.telegra.telegraph",
 )
 ANCS_SOCIAL = 4
+# ANCS categories the observer fetches details for during the reconnect
+# replay (observer env MOTIBEAM_REPLAY_DETAIL_CATEGORIES, default 1,2,3,4).
+# Other replayed items arrive only as per-category id lists in SyncState.
+UNDETAILED_KIND = {2: "missed_call", 3: "voicemail", 4: "social"}
+# Sync confidence: a replay this much smaller than what we held before is
+# suspicious (iOS replay is best effort), so absent items survive one more
+# replay before they are pruned and "All caught up" is withheld.
+SYNC_DROP_MIN_PREV = 10
+SYNC_DROP_FRACTION = 0.5
+VERSION_FILE = "/opt/motibeam/VERSION"
 
 ANCS_NS_UUID = "9fbf120d-6301-42d9-8c58-25e699a21dbd"
 # ANCS CategoryID -> wall category
@@ -102,6 +116,10 @@ DEFAULT_CONFIG = {
     "dashboard_privacy": "count",
     "dashboard_show_other_apps": False,
     "dashboard_recent_minutes": 30,
+    # Bundle ids counted as "Pending messages" (V0.2.1).
+    "messaging_apps": list(MESSAGE_APPS),
+    # Count other ANCS "Social" apps (Facebook, Threads...) as messages.
+    "dashboard_social_as_messages": False,
 }
 
 CALL_APPS = ("com.apple.mobilephone", "com.apple.facetime", "com.apple.incomingcallui")
@@ -294,17 +312,36 @@ def content_key(device, app_id, title, body):
 
 
 # ------------------------------------------------------------------ dashboard
-def pending_kind(category, ancs_cat, app_id):
+def messaging_apps(cfg=None):
+    apps = (cfg or {}).get("messaging_apps")
+    if not isinstance(apps, (list, tuple)):
+        apps = MESSAGE_APPS
+    return {str(a).lower() for a in apps}
+
+
+def pending_kind(category, ancs_cat, app_id, cfg=None):
     """Dashboard bucket, or None if it never belongs on the dashboard.
     Missed calls and voicemail come only from iOS's own classification
-    (ANCS 2 / 3): a declined call is never inferred to be missed."""
+    (ANCS 2 / 3): a declined call is never inferred to be missed.
+    "message" only for the configured messaging apps; other ANCS Social
+    apps are "social" unless dashboard_social_as_messages is set."""
     if category in ("missed_call", "voicemail"):
         return category
     if category in ("call", "active_call"):
         return None
-    if ancs_cat == ANCS_SOCIAL or (app_id or "").lower() in MESSAGE_APPS:
+    if (app_id or "").lower() in messaging_apps(cfg):
         return "message"
+    if ancs_cat == ANCS_SOCIAL:
+        return "message" if (cfg or {}).get("dashboard_social_as_messages") else "social"
     return "other"
+
+
+def build_version():
+    try:
+        with open(VERSION_FILE) as f:
+            return f.read().split()[0]
+    except Exception:
+        return "unknown"
 
 
 class PendingStore:
@@ -328,12 +365,19 @@ class PendingStore:
         self.syncing = False
         self.sync_t0 = None
         self.link = {"state": "unknown", "since": time.time(),
-                     "last_sync": None, "last_sync_complete": None}
+                     "last_sync": None, "last_sync_complete": None,
+                     "confidence": "low"}
+        # Replayed items the observer did not fetch details for:
+        # {ancs category (str): set(observer ids)}. Session-scoped ids.
+        self.undetailed = {}
+        self.detail_categories = {1, 2, 3, 4}
         try:
             with open(self.path) as f:
                 data = json.load(f)
             self.items = [i for i in data.get("items", []) if isinstance(i, dict)]
             self.link["last_sync"] = data.get("link", {}).get("last_sync")
+            self.undetailed = {str(k): set(int(x) for x in v)
+                               for k, v in (data.get("undetailed") or {}).items()}
         except Exception:
             pass
 
@@ -345,6 +389,8 @@ class PendingStore:
         self.link["since"] = now or time.time()
         if state in ("disconnected", "reconnecting"):
             self.syncing = False
+        if state != "synced":
+            self.link["confidence"] = "low"
         return True
 
     # ---- items
@@ -354,7 +400,8 @@ class PendingStore:
                 return it
         return None
 
-    def add(self, nid, key, kind, app, sender, t, preexisting=False):
+    def add(self, nid, key, kind, app, sender, t, preexisting=False,
+            app_id=None, ancs_cat=None, category=None):
         """Returns "known", "matched" or "added"."""
         if self._find_id(nid):
             return "known"  # iOS Modified re-send of the same notification
@@ -363,12 +410,16 @@ class PendingStore:
                 if not it.get("confirmed") and it.get("key") == key:
                     it["ids"] = [nid]
                     it["confirmed"] = True
+                    it["absent"] = 0
+                    it["kind"] = kind  # classification rules may have changed
+                    it.update(app_id=app_id, ancs_cat=ancs_cat, category=category)
                     if sender and not it.get("sender"):
                         it["sender"] = sender
                     return "matched"
         self.items.append({
             "key": key, "ids": [nid], "kind": kind, "app": app,
-            "sender": sender, "t": t, "confirmed": True,
+            "app_id": app_id, "ancs_cat": ancs_cat, "category": category,
+            "sender": sender, "t": t, "confirmed": True, "absent": 0,
             "preexisting": bool(preexisting),
         })
         if len(self.items) > DASH_MAX_ITEMS:
@@ -378,43 +429,130 @@ class PendingStore:
     def remove_id(self, nid):
         it = self._find_id(nid)
         if it is None:
+            for cat, ids in self.undetailed.items():
+                if nid in ids:
+                    ids.discard(nid)
+                    return {"kind": UNDETAILED_KIND.get(int(cat), "other"),
+                            "undetailed": True}
             return None
         self.items.remove(it)
         return it
+
+    def total(self):
+        return len(self.items) + sum(len(v) for v in self.undetailed.values())
 
     # ---- reconnect replay
     def sync_started(self, now=None):
         now = now or time.time()
         self.syncing = True
         self.sync_t0 = now
+        self.prev_total = self.total()
+        self.prev_undetailed = self.undetailed
+        self.undetailed = {}
         for it in self.items:
             it["ids"] = []          # previous session's ids are meaningless now
             it["confirmed"] = False
         self.set_link("syncing", now)
 
-    def sync_complete(self, complete, now=None):
+    def sync_complete(self, complete, now=None, replayed=None, forced=True,
+                      undetailed=None, detail_categories=None):
+        """Apply a finished replay. ANCS replay is best effort and ids are
+        session-scoped, so confidence is graded:
+          high   complete, forced resubscribe, no suspicious drop -> absent
+                 items pruned now; "All caught up" allowed
+          medium complete but not forced, or a suspicious drop -> absent
+                 items pruned only after a second absence
+          low    incomplete -> nothing pruned, link "uncertain"
+        """
         now = now or time.time()
         self.syncing = False
-        stale = [it for it in self.items if not it.get("confirmed")]
+        if detail_categories:
+            self.detail_categories = {int(c) for c in detail_categories}
+        if undetailed is not None:
+            self.undetailed = {str(k): set(int(x) for x in v)
+                               for k, v in undetailed.items()}
+        prev = getattr(self, "prev_total", self.total())
+        if replayed is None:
+            replayed = self.total()
+        last = getattr(self, "last_replayed", None)
+        # A small replay is suspicious unless the previous replay was just as
+        # small (a second consistent replay confirms the phone was cleared).
+        drop = (prev >= SYNC_DROP_MIN_PREV and replayed < SYNC_DROP_FRACTION * prev
+                and not (last is not None and replayed >= SYNC_DROP_FRACTION * last))
+        if not complete:
+            confidence = "low"
+        elif forced and not drop:
+            confidence = "high"
+        else:
+            confidence = "medium"
+        pruned = kept = 0
         if complete:
-            self.items = [it for it in self.items if it.get("confirmed")]
+            survivors = []
+            for it in self.items:
+                if it.get("confirmed"):
+                    survivors.append(it)
+                    continue
+                cat = it.get("ancs_cat")
+                if cat is not None and int(cat) not in self.detail_categories:
+                    pruned += 1  # now counted from the undetailed id lists
+                    continue
+                if cat is None and it.get("kind") == "other":
+                    pruned += 1  # legacy item from a pre-V0.2.1 store
+                    continue
+                it["absent"] = int(it.get("absent", 0)) + 1
+                if confidence == "high" or it["absent"] >= 2:
+                    pruned += 1
+                else:
+                    kept += 1
+                    survivors.append(it)
+            self.items = survivors
+            self.last_replayed = replayed
             self.link["last_sync"] = now
             self.set_link("synced", now)
         else:
+            kept = sum(1 for it in self.items if not it.get("confirmed"))
+            if not self.undetailed:  # keep the previous lists rather than none
+                self.undetailed = getattr(self, "prev_undetailed", {}) or {}
             self.set_link("uncertain", now)
+        self.link["confidence"] = confidence
         self.link["last_sync_complete"] = bool(complete)
-        return {"pruned": len(stale) if complete else 0,
-                "unconfirmed_kept": 0 if complete else len(stale),
-                "pending": len(self.items)}
+        return {"pruned": pruned, "unconfirmed_kept": kept,
+                "pending": self.total(), "confidence": confidence,
+                "prev_total": prev, "suspicious_drop": drop}
+
+    def sync_aborted(self, now=None):
+        """Link dropped mid-replay: keep everything, prune nothing."""
+        now = now or time.time()
+        self.syncing = False
+        if not self.undetailed:
+            self.undetailed = getattr(self, "prev_undetailed", {}) or {}
+        if self.link["state"] not in ("disconnected", "reconnecting"):
+            self.set_link("uncertain", now)
+        self.link["confidence"] = "low"
+        return {"pending": self.total(),
+                "unconfirmed_kept": sum(1 for it in self.items if not it.get("confirmed"))}
+
+    def reclassify(self, cfg):
+        for it in self.items:
+            if it.get("app_id") is not None or it.get("ancs_cat") is not None:
+                k = pending_kind(it.get("category"), it.get("ancs_cat"), it.get("app_id"), cfg)
+                if k:
+                    it["kind"] = k
 
     def counts(self):
-        c = {"missed_call": 0, "voicemail": 0, "message": 0, "other": 0}
+        c = {"missed_call": 0, "voicemail": 0, "message": 0, "social": 0, "other": 0}
         for it in self.items:
             c[it.get("kind", "other")] = c.get(it.get("kind", "other"), 0) + 1
+        for cat, ids in self.undetailed.items():
+            k = UNDETAILED_KIND.get(int(cat), "other")
+            if int(cat) == 1:
+                continue  # an incoming call is never pending
+            c[k] = c.get(k, 0) + len(ids)
         return c
 
     def save(self, cfg, now=None):
         now = now or time.time()
+        self.reclassify(cfg)
         names = cfg.get("dashboard_privacy", "count") == "names"
         items = []
         for it in self.items:
@@ -433,6 +571,7 @@ class PendingStore:
             "link": dict(self.link),
             "counts": self.counts(),
             "items": items,
+            "undetailed": {k: sorted(v) for k, v in self.undetailed.items() if v},
         }
         _atomic_write_json(self.path, data)
         return data
@@ -510,17 +649,32 @@ class Bridge:
             # An empty replay while we hold pending items is only trusted when
             # the observer forced a real resubscribe (seen live: iOS skips the
             # replay on reconnect when its CCCD was still enabled).
-            if complete and not d.get("replayed") and self.store.items                     and not d.get("forced"):
+            if complete and not d.get("replayed") and self.store.items \
+                    and not d.get("forced"):
                 complete = False
                 metric("sync_empty_untrusted", pending=len(self.store.items))
-            r = self.store.sync_complete(complete, now)
+            und = d.get("undetailed")
+            r = self.store.sync_complete(
+                complete, now, replayed=d.get("replayed"),
+                forced=bool(d.get("forced")), undetailed=und,
+                detail_categories=d.get("detail_categories"))
             metric("sync_complete", complete=complete, forced=d.get("forced"),
-                   replayed=d.get("replayed"), missing_details=d.get("missing_details"),
+                   replayed=d.get("replayed"), detailed=d.get("detailed"),
+                   undetailed=sum(len(v) for v in (und or {}).values()) if und is not None else None,
+                   missing_details=d.get("missing_details"),
                    replay_s=d.get("duration_s"), fetch_s=d.get("fetch_s"),
                    requests=d.get("requests"),
                    took_s=round(now - (self.store.sync_t0 or now), 1), **r)
-            log("replay sync complete=%s replayed=%s pruned=%s pending=%s" % (
-                complete, d.get("replayed"), r["pruned"], r["pending"]))
+            log("replay sync complete=%s confidence=%s replayed=%s pruned=%s pending=%s" % (
+                complete, r["confidence"], d.get("replayed"), r["pruned"], r["pending"]))
+        elif state == "aborted":
+            r = self.store.sync_aborted(now)
+            metric("sync_aborted", reason=d.get("reason"), replayed=d.get("replayed"),
+                   missing_details=d.get("missing_details"),
+                   dropped_requests=d.get("dropped_requests"),
+                   fetch_s=d.get("fetch_s"), requests=d.get("requests"),
+                   took_s=round(now - (self.store.sync_t0 or now), 1), **r)
+            log("replay sync aborted (%s) dropped=%s" % (d.get("reason"), d.get("dropped_requests")))
         self.write_dashboard()
 
     def on_dismiss(self, nid):
@@ -560,13 +714,14 @@ class Bridge:
 
         key = content_key(device, app_id, title, body)
         cfg = load_config()
-        kind = pending_kind(category, ancs_cat, app_id)
+        kind = pending_kind(category, ancs_cat, app_id, cfg)
         res = None
         last_sync = self.store.link.get("last_sync")
         if kind and cfg.get("enabled", True) and not app_filtered(cfg, app, app_id):
             sender = title if cfg.get("dashboard_privacy") == "names" else None
             pkey = pending_key(device, app_id, title, d.get("date")) if d.get("date") else key
-            res = self.store.add(nid, pkey, kind, app, sender, sent or now, preexisting)
+            res = self.store.add(nid, pkey, kind, app, sender, sent or now, preexisting,
+                                 app_id=app_id.lower(), ancs_cat=ancs_cat, category=category)
             if res != "known":
                 self.write_dashboard(cfg)
         late = False
@@ -657,7 +812,9 @@ class Bridge:
         it = self.store.remove_id(nid)
         if it is not None:
             metric("pending_cleared", kind=it.get("kind"),
-                   pending_s=round(now - float(it.get("t") or now), 1))
+                   undetailed=it.get("undetailed"),
+                   pending_s=round(now - float(it.get("t") or now), 1)
+                   if not it.get("undetailed") else None)
             self.write_dashboard()
         if nid not in self.shown_ids:
             metric("removed_unshown", id=nid)  # pre-existing / filtered
@@ -827,7 +984,9 @@ def main():
     # the next reconnect, so pending state is unconfirmed until then.
     bridge.link("uncertain" if bridge.status.get("ancs_subscribed") else "disconnected")
     GLib.timeout_add_seconds(10, periodic_check, bridge, bus)
-    metric("bridge_start", observer_present=bridge.status["observer_present"],
+    bridge.status["build"] = build_version()
+    metric("bridge_start", build=bridge.status["build"],
+           observer_present=bridge.status["observer_present"],
            phone_connected=bridge.status.get("phone_connected"),
            ancs_subscribed=bridge.status.get("ancs_subscribed"))
     log("READY. observer present=%s. spool=%s" % (bridge.status["observer_present"], SPOOL_FILE))

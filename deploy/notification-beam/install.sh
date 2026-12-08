@@ -33,7 +33,7 @@ step "Installing ancs4linux into $VENV (reuses distro PyGObject)"
 mkdir -p /opt/ancs4linux
 [ -x "$VENV/bin/python" ] || python3 -m venv --system-site-packages "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade "$SRC"
-"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m, ancs4linux.observer.device as d; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src and 'NotificationRemoved:  # MotiBeam' in src and 'emit_sync_state' in src and 'preexisting=True' in src; assert '_att_watchdog' in inspect.getsource(d); import ancs4linux.advertising.advertisement as a; sa=inspect.getsource(a); assert 'callback=_registered' in sa and 'SolicitUUIDs' in sa"
+"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m, ancs4linux.observer.device as d; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src and 'NotificationRemoved:  # MotiBeam' in src and 'emit_sync_state' in src and 'preexisting=True' in src and 'def cancel' in src and 'REPLAY_DETAIL_CATEGORIES' in src; assert '_att_watchdog' in inspect.getsource(d); import ancs4linux.advertising.advertisement as a; sa=inspect.getsource(a); assert 'callback=_registered' in sa and 'SolicitUUIDs' in sa"
 for b in ancs4linux-observer ancs4linux-advertising ancs4linux-ctl; do ln -sfn "$VENV/bin/$b" /usr/local/bin/$b; done
 sudo -u "$RUN_USER" git -C "$SRC" checkout -q -- .   # leave the source clean
 
@@ -47,6 +47,11 @@ for u in ancs4linux-observer ancs4linux-advertising; do
   install -D -m644 "$HERE/systemd/ancs4linux-restart.conf" /etc/systemd/system/$u.service.d/motibeam.conf
 done
 install -D -m644 "$REPO/notification_bridge.py" /opt/motibeam/notification_bridge.py
+# Build marker: recorded in the bridge_start metric so reliability reports can
+# separate results by build.
+BUILD="$(sudo -u "$RUN_USER" git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+sudo -u "$RUN_USER" git -C "$REPO" diff --quiet HEAD 2>/dev/null || BUILD="$BUILD+dirty"
+echo "$BUILD $(date -Is)" > /opt/motibeam/VERSION; chmod 644 /opt/motibeam/VERSION
 install -D -m644 "$HERE/systemd/motibeam-notification-bridge.service" /etc/systemd/system/motibeam-notification-bridge.service
 # 5-minute metadata-only health snapshots for the unattended reliability report
 install -D -m644 "$REPO/tools/health_snapshot.py" /opt/motibeam/health_snapshot.py

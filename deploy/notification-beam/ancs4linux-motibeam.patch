@@ -182,7 +182,7 @@ index d6e99a1..1cc2c70 100644
  
  
 diff --git a/ancs4linux/observer/device.py b/ancs4linux/observer/device.py
-index 08e7f8c..fbac372 100644
+index 08e7f8c..e09fa4e 100644
 --- a/ancs4linux/observer/device.py
 +++ b/ancs4linux/observer/device.py
 @@ -1,4 +1,7 @@
@@ -280,7 +280,13 @@ index 08e7f8c..fbac372 100644
      def set_name(self, name: str) -> None:
          # No self.unsubscribe(): name change is innocent
          self.name = name
-@@ -64,11 +138,13 @@ class MobileDevice:
+@@ -60,15 +134,19 @@ class MobileDevice:
+         for source in (self.notification_source, self.data_source):
+             if source is not None:
+                 source.PropertiesChanged.disconnect()
++        if self.communicator is not None:  # MotiBeam: drop its pending requests
++            self.communicator.cancel()
+         self.communicator = None
  
      def try_subscribe(self) -> None:
          log.debug(
@@ -295,7 +301,7 @@ index 08e7f8c..fbac372 100644
              and self.name
              and self.notification_source
              and self.control_point
-@@ -93,6 +169,17 @@ class MobileDevice:
+@@ -93,6 +171,17 @@ class MobileDevice:
              # Timeouts (timeout=1000 [ms]) do not work.
              self.data_source.StartNotify()
              self.notification_source.StartNotify()
@@ -314,7 +320,7 @@ index 08e7f8c..fbac372 100644
              log.warn(
                  f"Failed to start subscribe to notifications (is phone paired?): {e}"
 diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
-index 3e99676..b77ab03 100644
+index 3e99676..5efe383 100644
 --- a/ancs4linux/observer/device_comm.py
 +++ b/ancs4linux/observer/device_comm.py
 @@ -1,6 +1,12 @@
@@ -330,7 +336,28 @@ index 3e99676..b77ab03 100644
  from ancs4linux.common.apis import ShowNotificationData
  from ancs4linux.common.dbus import Variant
  from ancs4linux.observer.ancs.builders import (
-@@ -27,6 +33,23 @@ class DeviceCommunicator:
+@@ -20,13 +26,47 @@ if TYPE_CHECKING:
+     from ancs4linux.observer.device import MobileDevice
+ 
+ 
++def _replay_detail_categories() -> Set[int]:
++    import os
++
++    raw = os.environ.get("MOTIBEAM_REPLAY_DETAIL_CATEGORIES", "1,2,3,4")
++    out: Set[int] = set()
++    for part in raw.split(","):
++        part = part.strip()
++        if part.isdigit():
++            out.add(int(part))
++    return out
++
++
+ class DeviceCommunicator:
++    REPLAY_DETAIL_CATEGORIES = _replay_detail_categories()
++
+     def __init__(self, device: "MobileDevice"):
+         self.device = device
+         self.id = random.randint(1, 10**5) * 1000
          self.notification_queue: List[ShowNotificationData] = []
          self.awaiting_app_names: Set[str] = set()
          self.known_app_names: Dict[str, str] = dict()
@@ -351,10 +378,13 @@ index 3e99676..b77ab03 100644
 +        self.replay_q: collections.deque = collections.deque()
 +        self.in_flight = None  # (kind, key, msg, sent_monotonic, attempts)
 +        self.req_stats = {"sent": 0, "retried": 0, "failed": 0}
++        # MotiBeam V0.2.1: replay items counted without a details request
++        self.undetailed: Dict[int, int] = dict()  # uid -> category
++        self.cancelled = False
  
      def attach(self) -> None:
          assert self.device.notification_source and self.device.data_source
-@@ -34,6 +57,13 @@ class DeviceCommunicator:
+@@ -34,6 +74,13 @@ class DeviceCommunicator:
          self.device.notification_source.PropertiesChanged.connect(self.on_ns_change)
          self.device.data_source.PropertiesChanged.disconnect()
          self.device.data_source.PropertiesChanged.connect(self.on_ds_change)
@@ -368,22 +398,30 @@ index 3e99676..b77ab03 100644
  
      def on_ns_change(
          self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
-@@ -44,19 +74,143 @@ class DeviceCommunicator:
+@@ -44,19 +91,185 @@ class DeviceCommunicator:
          notification = Notification.parse(changes["Value"].unpack())
          if notification.type == EventID.NotificationAdded and notification.is_fresh():
              self.ask_for_notification_details(notification)
 +        elif notification.type == EventID.NotificationAdded:  # MotiBeam replay
 +            self.sync_last = time.monotonic()
 +            self.sync_seen.add(notification.id)
-+            self.sync_waiting.add(notification.id)
-+            self.ask_for_notification_details(notification, preexisting=True)
++            if notification.category in self.REPLAY_DETAIL_CATEGORIES:
++                self.sync_waiting.add(notification.id)
++                self.ask_for_notification_details(notification, preexisting=True)
++            else:
++                self.undetailed[notification.id] = notification.category
          elif notification.type == EventID.NotificationModified:
-             self.ask_for_notification_details(notification)
+-            self.ask_for_notification_details(notification)
++            if notification.id in self.undetailed and not notification.is_fresh():
++                self.undetailed[notification.id] = notification.category
++            else:
++                self.ask_for_notification_details(notification)
          else:
 -            self.device.server.emit_dismiss_notification(notification.id)
 +            if notification.type == EventID.NotificationRemoved:  # MotiBeam
 +                self.sync_seen.discard(notification.id)
 +                self.sync_waiting.discard(notification.id)
++                self.undetailed.pop(notification.id, None)
 +                self.replay_q = collections.deque(
 +                    r for r in self.replay_q if r[1] != notification.id
 +                )
@@ -428,7 +466,8 @@ index 3e99676..b77ab03 100644
 +    REQ_TIMEOUT_S = 4.0
 +
 +    def _pump(self) -> None:
-+        if self.in_flight is not None or self.device.communicator not in (self, None):
++        if (self.cancelled or self.in_flight is not None
++                or self.device.communicator not in (self, None)):
 +            return
 +        q = self.fresh_q if self.fresh_q else self.replay_q
 +        if not q:
@@ -445,16 +484,50 @@ index 3e99676..b77ab03 100644
 +            logging.getLogger(__name__).warning(f"Control Point write failed: {e}")
 +            self._request_failed(key)
 +
++    def cancel(self, reason: str = "disconnected") -> None:
++        """Link gone: drop every pending request (MotiBeam V0.2.1)."""
++        if self.cancelled:
++            return
++        self.cancelled = True
++        dropped = len(self.fresh_q) + len(self.replay_q) + (1 if self.in_flight else 0)
++        self.fresh_q.clear()
++        self.replay_q.clear()
++        self.in_flight = None
++        self.notification_queue = []
++        logging.getLogger(__name__).info(
++            f"Communicator cancelled ({reason}): dropped {dropped} pending requests"
++        )
++        if not self.sync_done:
++            self.sync_done = True
++            try:
++                self.device.server.emit_sync_state(
++                    {
++                        "state": "aborted",
++                        "reason": reason,
++                        "device_handle": self.device.path,
++                        "session": self.id,
++                        "replayed": len(self.sync_seen),
++                        "missing_details": len(self.sync_waiting),
++                        "dropped_requests": dropped,
++                        "fetch_s": round(time.monotonic() - self.sync_t0, 2),
++                        "requests": dict(self.req_stats),
++                    }
++                )
++            except Exception:
++                logging.getLogger(__name__).exception("SyncState aborted emit failed")
++
 +    def _written(self, call, key) -> None:
 +        try:
 +            call()
 +        except Exception as e:
++            if self.cancelled:
++                return  # expected: the link dropped under this write
 +            logging.getLogger(__name__).warning(f"Control Point write error: {e}")
 +            if self.in_flight is not None and self.in_flight[1] == key:
 +                self._request_failed(key)
 +
 +    def _request_failed(self, key) -> None:
-+        if self.in_flight is None or self.in_flight[1] != key:
++        if self.cancelled or self.in_flight is None or self.in_flight[1] != key:
 +            return
 +        kind, key, msg, _, attempts = self.in_flight
 +        self.in_flight = None
@@ -477,7 +550,7 @@ index 3e99676..b77ab03 100644
 +            self._pump()
 +
 +    def _req_watchdog(self) -> bool:
-+        if self.device.communicator is not self:
++        if self.cancelled or self.device.communicator is not self:
 +            return False  # superseded or unsubscribed: stop this timer
 +        if self.in_flight is not None and time.monotonic() - self.in_flight[3] > self.REQ_TIMEOUT_S:
 +            self._request_failed(self.in_flight[1])
@@ -516,7 +589,7 @@ index 3e99676..b77ab03 100644
  
      def on_ds_change(
          self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
-@@ -64,11 +218,35 @@ class DeviceCommunicator:
+@@ -64,11 +277,35 @@ class DeviceCommunicator:
          if interface != "org.bluez.GattCharacteristic1" or "Value" not in changes:
              return
  
@@ -557,7 +630,7 @@ index 3e99676..b77ab03 100644
  
      def on_notification_attributes(self, attrs: NotificationAttributes) -> None:
          assert self.device.name
-@@ -83,8 +261,13 @@ class DeviceCommunicator:
+@@ -83,8 +320,13 @@ class DeviceCommunicator:
                  body=attrs.message,
                  positive_action=attrs.positive_action,
                  negative_action=attrs.negative_action,
@@ -571,7 +644,7 @@ index 3e99676..b77ab03 100644
          self.process_queue()
  
      def on_app_attributes(self, attrs: AppAttributes) -> None:
-@@ -99,8 +282,8 @@ class DeviceCommunicator:
+@@ -99,14 +341,17 @@ class DeviceCommunicator:
      def ask_for_app_name(self, app_id: str) -> None:
          self.awaiting_app_names.add(app_id)
          msg = GetAppAttributes(app_id=app_id)
@@ -582,7 +655,16 @@ index 3e99676..b77ab03 100644
  
      def process_queue(self) -> None:
          unprocessed = []
-@@ -117,6 +300,38 @@ class DeviceCommunicator:
+         for data in self.notification_queue:
+             if data.app_name != "":
+                 self.device.server.emit_show_notification(data)
++            elif data.preexisting:  # MotiBeam: replay needs no app name request
++                data.app_name = self.known_app_names.get(data.app_id, "")
++                self.device.server.emit_show_notification(data)
+             elif data.app_id in self.known_app_names:
+                 data.app_name = self.known_app_names[data.app_id]
+                 self.device.server.emit_show_notification(data)
+@@ -117,6 +362,49 @@ class DeviceCommunicator:
                  unprocessed.append(data)
          self.notification_queue = unprocessed
  
@@ -590,7 +672,7 @@ index 3e99676..b77ab03 100644
 +    SYNC_TIMEOUT_S = 45.0
 +
 +    def _sync_tick(self) -> bool:
-+        if self.sync_done or self.device.communicator is not self:
++        if self.sync_done or self.cancelled or self.device.communicator is not self:
 +            return False
 +        now = time.monotonic()
 +        if now - self.sync_last < self.SYNC_QUIET_S:
@@ -614,9 +696,20 @@ index 3e99676..b77ab03 100644
 +                "fetch_s": round(now - self.sync_t0, 2),
 +                "requests": dict(self.req_stats),
 +                "ids": sorted((self.id + u) % UINT_MAX for u in self.sync_seen),
++                "detailed": len(self.sync_seen) - len(self.undetailed),
++                "undetailed": self._undetailed_by_category(),
++                "detail_categories": sorted(self.REPLAY_DETAIL_CATEGORIES),
 +            }
 +        )
 +        return False
++
++    def _undetailed_by_category(self) -> Dict[str, List[int]]:
++        out: Dict[str, List[int]] = dict()
++        for uid, cat in self.undetailed.items():
++            out.setdefault(str(cat), []).append((self.id + uid) % UINT_MAX)
++        for v in out.values():
++            v.sort()
++        return out
 +
      def ask_for_action(self, notification_id: int, is_positive: bool) -> None:
          id = (notification_id - self.id) % UINT_MAX

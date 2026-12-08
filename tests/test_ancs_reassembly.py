@@ -241,5 +241,81 @@ class ReassemblyTests(unittest.TestCase):
         self.assertEqual(self.dev.server.shown[-1].body, "after garbage")
 
 
+    # ---- V0.2.1 hardening
+    def test_replay_other_category_not_fetched(self):
+        self.dev.communicator = self.c
+        before = len(self.dev.control_point.written)
+        for uid, cat in ((60, 6), (61, 7), (62, 0), (63, 4), (64, 2)):
+            self.feed_ns(ns_event(uid, flags=0x04, cat=cat))
+        # only social (63) and missed call (64) need details
+        self.assertEqual(len(self.dev.control_point.written) - before, 1)  # one in flight
+        self.feed_ds(notif_reply(63, "net.whatsapp.WhatsApp", "A", "a"))
+        self.feed_ds(notif_reply(64, "com.apple.mobilephone", "B", "b"))
+        self.assertEqual(len(self.dev.control_point.written) - before, 2)
+        self.assertFalse(self._settle())
+        st = self.dev.server.sync[-1]
+        self.assertEqual((st["replayed"], st["detailed"], st["complete"]), (5, 2, True))
+        und = {k: len(v) for k, v in st["undetailed"].items()}
+        self.assertEqual(und, {"6": 1, "7": 1, "0": 1})
+        self.assertEqual(st["requests"]["sent"], 2)
+
+    def test_replay_items_skip_app_name_lookup(self):
+        self.dev.communicator = self.c
+        self.feed_ns(ns_event(65, flags=0x04, cat=4))
+        self.feed_ds(notif_reply(65, "com.example.unknown", "T", "m"))
+        self.assertEqual(self.dev.server.shown[-1].app_id, "com.example.unknown")
+        self.assertEqual(len(self.dev.control_point.written), 1)  # no app request
+
+    def test_fresh_other_category_still_fetched(self):
+        self.dev.communicator = self.c
+        self.feed_ns(ns_event(66, cat=6))
+        self.assertEqual(len(self.dev.control_point.written), 1)
+
+    def test_undetailed_removed_during_replay(self):
+        self.feed_ns(ns_event(67, flags=0x04, cat=6))
+        self.feed_ns(ns_event(67, event=2, cat=6))
+        self.assertFalse(self._settle())
+        self.assertEqual(self.dev.server.sync[-1]["undetailed"], {})
+
+    def test_live_jumps_ahead_of_replay(self):
+        self.dev.communicator = self.c
+        for uid in (70, 71, 72):
+            self.feed_ns(ns_event(uid, flags=0x04, cat=4))
+        self.feed_ns(ns_event(80, cat=4))  # live arrives mid-replay
+        self.feed_ds(notif_reply(70, "com.apple.MobileSMS", "A", "a"))
+        w = self.dev.control_point.written[-1]
+        self.assertEqual(struct.unpack("<I", w[1:5])[0], 80)
+
+    def test_cancel_stops_requests_and_reports_aborted(self):
+        self.dev.communicator = self.c
+        for uid in (90, 91, 92):
+            self.feed_ns(ns_event(uid, flags=0x04, cat=4))
+        n = len(self.dev.control_point.written)
+        self.c.cancel()
+        self.assertIsNone(self.c.in_flight)
+        self.feed_ds(notif_reply(90, "com.apple.MobileSMS", "A", "a"))
+        self.c._pump()
+        self.assertEqual(len(self.dev.control_point.written), n)
+        st = self.dev.server.sync[-1]
+        self.assertEqual((st["state"], st["dropped_requests"]), ("aborted", 3))
+        self.assertFalse(self.c._req_watchdog())
+        self.assertFalse(self.c._sync_tick())
+
+    def test_failed_write_after_cancel_is_silent(self):
+        self.dev.communicator = self.c
+        self.c.cancel()
+        self.c._written(lambda: (_ for _ in ()).throw(RuntimeError("Not connected")), 1)
+        self.assertEqual(self.c.req_stats["retried"], 0)
+
+    def test_device_unsubscribe_cancels(self):
+        from ancs4linux.observer.device import MobileDevice
+        d = MobileDevice.__new__(MobileDevice)
+        d.notification_source = d.data_source = None
+        d.communicator = self.c
+        MobileDevice.unsubscribe(d)
+        self.assertTrue(self.c.cancelled)
+        self.assertIsNone(d.communicator)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

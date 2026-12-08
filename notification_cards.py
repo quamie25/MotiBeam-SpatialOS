@@ -82,8 +82,10 @@ class DashboardPanel:
 
     KINDS = (("missed_call", "Missed call", "Missed calls", AMBER),
              ("voicemail", "Voicemail", "Voicemails", AMBER),
-             ("message", "Message", "Messages", GOLD),
+             ("message", "Pending message", "Pending messages", GOLD),
+             ("social", "Social alert", "Social alerts", GREY),
              ("other", "Other alert", "Other alerts", GREY))
+    HIDDEN_BY_DEFAULT = ("social", "other")
 
     def __init__(self, font):
         self._font = font
@@ -116,7 +118,10 @@ class DashboardPanel:
         last = (link or {}).get("last_sync")
         last_s = ("Last sync " + _fmt_clock(last)) if last else "Not synced yet"
         if state == "synced":
-            return OK_GREEN, "Phone connected", "Synced " + _fmt_clock(last or since), True
+            # "All caught up" needs a high-confidence replay (complete, forced
+            # resubscribe, no suspicious drop). ANCS replay is best effort.
+            high = (link or {}).get("confidence") == "high"
+            return OK_GREEN, "Phone connected", "Synced " + _fmt_clock(last or since), high
         if state in ("syncing", "reconnecting"):
             return AMBER, "Checking phone...", last_s, False
         if state == "disconnected":
@@ -138,8 +143,15 @@ class DashboardPanel:
         colour, s1, s2, trusted = self.status_lines(link, now)
         stale = link.get("state") == "disconnected" and now - (link.get("since") or now) > STALE_AFTER_S
         items = [i for i in st.get("items", []) if isinstance(i, dict)]
-        if not st.get("show_other"):
-            items = [i for i in items if i.get("kind") != "other"]
+        hidden = () if st.get("show_other") else self.HIDDEN_BY_DEFAULT
+        items = [i for i in items if i.get("kind") not in hidden]
+        # Numbers come from the bridge's counts: replayed items of other
+        # categories are counted without per-item records.
+        counts = st.get("counts") if isinstance(st.get("counts"), dict) else {}
+        def count_of(kind):
+            n = sum(1 for i in items if i.get("kind") == kind)
+            c = counts.get(kind)
+            return max(n, int(c)) if isinstance(c, (int, float)) else n
 
         blocks = []   # list of (surface, x, gap_after)
 
@@ -151,12 +163,13 @@ class DashboardPanel:
                 text = text[:-1]
             return (text.rstrip() + "...") if text else ""
 
-        present = [kd for kd in self.KINDS if any(i.get("kind") == kd[0] for i in items)]
+        present = [kd for kd in self.KINDS if kd[0] not in hidden and count_of(kd[0]) > 0]
         def make_blocks(per_kind):
             blocks = []
             for kd in present:
                 self._kind_blocks(blocks, kd, items, per_kind, names, stale, recent_s, now,
-                                  inner, k, fit, f_count, f_label, f_name, f_tag)
+                                  inner, k, fit, f_count, f_label, f_name, f_tag,
+                                  count_of(kd[0]))
             return blocks
 
         st1 = f_status.render(fit(s1, f_status, inner - int(30 * k)), True, WHITE)
@@ -198,17 +211,34 @@ class DashboardPanel:
         panel.blit(st2, (pad, sy + st1.get_height() + int(4 * k)))
         return panel
 
+    @staticmethod
+    def _wrap_label(text, font, maxw, colour, fit):
+        """One line if it fits, else two lines split at a space, else '...'."""
+        if font.size(text)[0] <= maxw:
+            return font.render(text, True, colour)
+        words = text.split(" ")
+        for cut in range(len(words) - 1, 0, -1):
+            a, b = " ".join(words[:cut]), " ".join(words[cut:])
+            if font.size(a)[0] <= maxw and font.size(b)[0] <= maxw:
+                la, lb = font.render(a, True, colour), font.render(b, True, colour)
+                surf = pygame.Surface((max(la.get_width(), lb.get_width()),
+                                       la.get_height() + lb.get_height()), pygame.SRCALPHA)
+                surf.blit(la, (0, 0))
+                surf.blit(lb, (0, la.get_height()))
+                return surf
+        return font.render(fit(text, font, maxw), True, colour)
+
     def _kind_blocks(self, blocks, kd, items, per_kind, names, stale, recent_s, now,
-                     inner, k, fit, f_count, f_label, f_name, f_tag):
+                     inner, k, fit, f_count, f_label, f_name, f_tag, total=None):
         kind, one, many, accent = kd
         group = sorted((i for i in items if i.get("kind") == kind),
                        key=lambda i: -float(i.get("t") or 0))
-        n = len(group)
+        n = len(group) if total is None else total
         acc = MUTED if stale else accent
         num = f_count.render(str(n), True, acc)
         lx = num.get_width() + int(16 * k)
-        lab = f_label.render(fit(one if n == 1 else many, f_label, inner - lx), True,
-                             MUTED if stale else WHITE)
+        lab = self._wrap_label(one if n == 1 else many, f_label, inner - lx,
+                               MUTED if stale else WHITE, fit)
         pill = None
         if any(now - float(i.get("t") or 0) < recent_s for i in group):
             tag = f_tag.render("Recent", True, PANEL_BG)
@@ -216,9 +246,9 @@ class DashboardPanel:
                                   pygame.SRCALPHA)
             pygame.draw.rect(pill, (*acc, 255), pill.get_rect(), border_radius=int(10 * k))
             pill.blit(tag, (int(9 * k), int(3 * k)))
-        row_h = num.get_height()
+        row_h = max(num.get_height(), lab.get_height())
         row = pygame.Surface((inner, row_h), pygame.SRCALPHA)
-        row.blit(num, (0, 0))
+        row.blit(num, (0, row_h // 2 - num.get_height() // 2))
         row.blit(lab, (lx, row_h // 2 - lab.get_height() // 2))
         inline = pill is not None and lx + lab.get_width() + int(12 * k) + pill.get_width() <= inner
         if inline:
