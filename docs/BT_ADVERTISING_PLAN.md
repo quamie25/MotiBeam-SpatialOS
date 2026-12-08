@@ -70,8 +70,8 @@ start-up), so a typo cannot silently fall back to a rounded value.
   (the 152.5 ms route).
 
 Why 760 ms first: it is exact through the normal interface, changes nothing
-else on the adapter, and needs no bluetoothd restart. 152.5 ms (main.conf) is not authorized; it
-the faster option and is kept as a separate, later step; 1285 ms is the
+else on the adapter, and needs no bluetoothd restart. 152.5 ms (main.conf) would be
+faster but is not authorized without further review; 1285 ms is the
 low-power fallback if 760 ms shows a radio or Wi-Fi cost.
 
 **Verified offline (Pi, ancs4linux venv, mocks only, no D-Bus):** the exported
