@@ -93,7 +93,6 @@ rmdir "$R/home/motibeam/old-project"
 refuse "no --beam choice" --wall-commit "$WALL" --confirm-fresh-card "$TOKEN"
 refuse "a branch name instead of a commit id" --wall-commit pilot01/pi5-install --beam baseline --confirm-fresh-card "$TOKEN"
 refuse "a commit other than the checkout's HEAD" --wall-commit "$(git -C "$REPO" rev-parse HEAD~1)" --beam baseline --confirm-fresh-card "$TOKEN"
-refuse "an interface the commit does not contain" "${OK[@]}" --interface accessibility
 
 echo "== install (baseline build, native display, with audible)"
 run "${OK[@]}" --with-audible > "$T/install.out" 2>&1 || { tail -30 "$T/install.out"; exit 1; }
@@ -103,6 +102,10 @@ echo "== second run (residential build; idempotent)"
 run --wall-commit "$WALL" --beam residential --confirm-fresh-card "$TOKEN" > "$T/install2.out" 2>&1 || { tail -30 "$T/install2.out"; exit 1; }
 grep -q "887a3b4fa09f7f713585d62b3a096b05cade6ffb (residential)" "$R/opt/motibeam/VERSION" && echo "PASS residential build recorded"
 grep -q 'COUNT_LABELS' "$R/opt/motibeam/notification_bridge.py" && echo "PASS residential bridge installed"
+echo "== accessibility interface run (residential build)"
+run --wall-commit "$WALL" --beam residential --confirm-fresh-card "$TOKEN" --interface accessibility > "$T/install4.out" 2>&1 || { tail -30 "$T/install4.out"; exit 1; }
+grep -q "MOTIBEAM_WALL_PROGRAM=wall_accessibility.py" "$R/etc/systemd/system/motibeam-wall.service.d/92-interface.conf" && echo "PASS accessibility interface selected"
+[ -f "$R/opt/motibeam/wall/wall_accessibility.py" ] && [ -f "$R/opt/motibeam/wall/ui/modes.py" ] && echo "PASS accessibility program and ui package installed"
 echo "== 720p run with RTC battery (baseline build)"
 run "${OK[@]}" --display 720p --rtc-battery > "$T/install3.out" 2>&1 || { tail -30 "$T/install3.out"; exit 1; }
 python3 "$HERE/check_pi5_sandbox.py" "$R" "$CALLS" "$WALL" "$REPO"
