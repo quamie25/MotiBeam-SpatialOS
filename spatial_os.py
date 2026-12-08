@@ -36,11 +36,13 @@ except BlockingIOError:
 # ─────────────────────────────────────────────────────────────────────────────
 
 _sys.path.insert(0, '/home/motibeam')
+# Voice input (microphone + speech recognition) is OFF unless explicitly enabled
+# with "voice_input_enabled": true in the config (see voice_input.py). While it
+# is off, no voice module is imported and no capture device is opened.
 try:
-    from voice_pipeline import VoicePipeline
-    VOICE_ENABLED = True
-except Exception as e:
-    print(f"[Voice] Pipeline not available: {e}")
+    from voice_input import voice_input_enabled as _voice_input_enabled
+    VOICE_ENABLED = _voice_input_enabled()[0]
+except Exception:
     VOICE_ENABLED = False
 try:
     from presence_node import PresenceNode
@@ -268,15 +270,15 @@ class MotiBeamOS:
         self.clock = pygame.time.Clock()
         # Voice pipeline
         self.voice_queue = queue.Queue()
+        global VOICE_ENABLED
+        self.voice = None
         if VOICE_ENABLED:
-            self.voice = VoicePipeline(self.voice_queue)
-            try:
-                self.voice.start()
-            except Exception as e:
-                print(f"[Voice] Start failed: {e} — running without voice")
-                self.voice = None
+            from voice_input import start_voice
+            self.voice = start_voice(self.voice_queue)
+            if self.voice is None:
+                VOICE_ENABLED = False
         else:
-            self.voice = None
+            print("[Voice] input disabled; microphone not opened")
 
         # Presence client
         self.presence_queue = queue.Queue()
