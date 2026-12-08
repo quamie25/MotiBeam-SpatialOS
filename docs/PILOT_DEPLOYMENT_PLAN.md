@@ -75,3 +75,17 @@ Unit roles (owner decision 12-08): the Pi 4 is the permanent development and dem
 ## 5. The Pi 4 and the 12-09 deploy (decided)
 
 The 12-09 runbook runs unchanged on the Pi 4 (owner, 12-08). Every change in it is a privacy fix both profiles need. The Pi 4 stays the permanent development and demonstration unit, paired with the founder's personal iPhone. Its Bluetooth is never permanently disabled; it is only stopped temporarily, bond kept, during same-phone tests of the Pi 5.
+
+## 6. Prepared installation (2026-12-08)
+
+The Pi 5 installation is prepared offline on branch `pilot01/pi5-install`. See `docs/PI5_PILOT_INSTALL.md` there for:
+- the installer;
+- acceptance checks;
+- pairing;
+- the 24 h evaluation;
+- handover reset;
+- rollback.
+
+It was rehearsed in a sandbox (44 checks); hardware steps are pending the cooler and the new card.
+
+Secure CircleBeam signaling (Phase A, simulated endpoints) is on branch `circlebeam/v2-signaling`. It is off by default and not wired into the wall.
