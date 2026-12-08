@@ -14,6 +14,10 @@ never switch it on by itself.
 When voice input is off, nothing in this module imports voice_pipeline,
 vosk or sounddevice, so no capture device is ever opened.
 
+The same rules govern the CircleBeam presence link ("presence_enabled",
+MOTIBEAM_PRESENCE_ENABLED), which opens TCP port 5555 and sends call, wellness
+and education answers to the peer Pi.
+
 Diagnostics: only command identifiers and timing are logged, never words.
 """
 import importlib.util
@@ -26,10 +30,25 @@ ENV_VAR = "MOTIBEAM_VOICE_INPUT_ENABLED"
 _REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+PRESENCE_ENV_VAR = "MOTIBEAM_PRESENCE_ENABLED"
+
+
 def voice_input_enabled(config_path=None, env=None):
     """Return (enabled, reason). reason is a short fixed identifier."""
+    return switch_enabled("voice_input_enabled", ENV_VAR, config_path, env)
+
+
+def presence_enabled(config_path=None, env=None):
+    """CircleBeam presence link (TCP 5555 to the peer Pi). Same rules as
+    voice input: off unless "presence_enabled": true in the config."""
+    return switch_enabled("presence_enabled", PRESENCE_ENV_VAR, config_path, env)
+
+
+def switch_enabled(key, env_var, config_path=None, env=None):
+    """Off unless the config holds the JSON boolean true for key. The env
+    variable can only switch it off."""
     env = os.environ if env is None else env
-    flag = env.get(ENV_VAR)
+    flag = env.get(env_var)
     if flag is not None and flag.strip().lower() != "true":
         return False, "env_off"
     path = config_path or os.environ.get("MOTIBEAM_CONFIG", CONFIG_PATH)
@@ -40,9 +59,9 @@ def voice_input_enabled(config_path=None, env=None):
         return False, "no_config"
     except Exception:
         return False, "config_unreadable"
-    if not isinstance(cfg, dict) or "voice_input_enabled" not in cfg:
+    if not isinstance(cfg, dict) or key not in cfg:
         return False, "default_off"
-    if cfg["voice_input_enabled"] is True:
+    if cfg[key] is True:
         return True, "config_on"
     return False, "config_off"
 

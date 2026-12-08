@@ -1,0 +1,6 @@
+# Keep the legacy USB microphone (Jieli UACDemoV1.0, capture-only, 4c4a:4155)
+# deauthorized so no voice capture can start, including after a reboot.
+# Install only on devices without approved voice input.
+# Reverse (requires owner approval): delete this file, `udevadm control --reload`,
+# then write 1 to the device's `authorized` attribute.
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="4c4a", ATTR{idProduct}=="4155", ATTR{authorized}="0"
