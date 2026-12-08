@@ -1,6 +1,14 @@
 # Pilot 01 installation on the Raspberry Pi 5
 
-Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.** The installer has been rehearsed in a sandbox: fake Pi 5 root, stubbed system commands, the real upstream ancs4linux, 44 checks, three refusal cases.
+Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.**
+
+> **Updated after the 12-08 review (release P01-RC2).**
+> - Builds, commits and install commands: [PILOT01_RELEASE_MANIFEST.md](PILOT01_RELEASE_MANIFEST.md).
+> - Acceptance: [PILOT01_ACCEPTANCE_CHECKLIST.md](PILOT01_ACCEPTANCE_CHECKLIST.md).
+> - Clock: [PILOT01_CLOCK.md](PILOT01_CLOCK.md).
+> - Pilot cards and dashboard are **counts only**.
+> - The installer requires a clean checkout at the reviewed full commit, `--beam baseline|residential`, and a typed fresh-card confirmation.
+> - The binding acceptance run is `pilot_verify.py --post-reboot`. The installer has been rehearsed in a sandbox: fake Pi 5 root, stubbed system commands, the real upstream ancs4linux, 44 checks, three refusal cases.
 
 **Unit roles** (owner, 12-08):
 - **Pi 4:** permanent development and demonstration unit, paired with the founder's personal iPhone.
@@ -37,7 +45,7 @@ Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.** The
 | # | Requirement | How | State |
 |---|---|---|---|
 | 1 | Complete automated installation | `install_pilot.sh`, 11 idempotent steps | Sandbox PASS; hardware pending |
-| 2 | Version-controlled accessibility config | `config/notification_beam.pilot.json`: titles only, dashboard counts, voice/presence/weather/CircleBeam v2 off, audible silent | Done |
+| 2 | Version-controlled accessibility config | `config/notification_beam.pilot.json`: wall cards and dashboard counts only, voice/presence/weather/CircleBeam v2 off, audible silent | Done |
 | 3 | Single systemd startup | `motibeam-wall.service` (system unit, `graphical.target`); code root-owned in `/opt/motibeam/wall` with a SHA-256 `RELEASE` manifest | Sandbox PASS |
 | 4 | No duplicate startup | Installer moves any desktop autostart entry aside and disables the legacy units. `pilot_verify` FAILs unless exactly one wall process and no other launcher exist | Sandbox PASS (launcher moved aside); process count on hardware |
 | 5 | Native 1080p, subject to validation | Default `--display native`: EDID-preferred 1920×1080 on the SGD SX8, any `video=` override removed. `--display 720p` forces 1280×720. `pilot_verify` checks the current mode; legibility is checked by eye | Prepared; **visual validation on hardware** |
@@ -47,7 +55,7 @@ Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.** The
 | 9 | Bluetooth identity | `pilot_verify`: controller address ≠ the chip's boot default; `--compare-bt-with motibeam@192.168.1.203` reports only same/different. Addresses are never printed or stored | **Checked 12-08 on the current Pi 5 card: unique, and different from the Pi 4.** Re-check after install |
 | 10 | Notification Beam | ancs4linux (pinned and patched; patch markers asserted), bridge and health timer from `5ff110d`, LE-only controller, not pairable outside a window, Bluetooth audio profiles off | Sandbox PASS; hardware |
 | 11 | Accessibility dashboard | `dashboard_enabled: true`, counts only, cards `title`. Rendered by `notification_cards.py` in the wall commit | Config done; on-screen check on hardware |
-| 12 | Optional audible notifications | `--with-audible` installs the prototype (`9599bd2`) to `/opt/motibeam/audible`, with `audio_mode: "silent"`. **Not yet connected to the bridge**: the hook is a bridge change, kept out until after the Pi 5 evaluation so the evaluated build matches the Pi 4 baseline | Partial (by design) |
+| 12 | Optional audible notifications | Separate candidate `audible/pilot-integration`: a service that follows the bridge's metadata log. Tones and generic phrases only, never names; no network or device access; the bridge is unchanged. `--with-audible` (that wall commit) installs it; it stays idle while `audio_mode` is silent. Spoken phrases need `espeak-ng` (approval pending), otherwise tones | Candidate |
 | 13 | Legacy CircleBeam and unneeded services off | Presence off by config and drop-in; no stray code on a fresh card. `remote_access.sh apply remote` + `apply unused` (state saved for rollback). `pilot_verify` FAILs on any 5555/5900/111 listener or legacy connection | Sandbox PASS |
 | 14 | Independent 24 h evaluation | §4 | Procedure ready |
 | 15 | Install and rollback docs | This file | Done |
@@ -69,12 +77,12 @@ Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.** The
    - On the Pi 5: `git clone https://github.com/quamie25/MotiBeam-SpatialOS.git ~/install && cd ~/install && git checkout <REVIEWED_COMMIT>`.
 5. **Install:**
    ```bash
-   sudo deploy/pi5/install_pilot.sh --wall-commit <REVIEWED_COMMIT> --display native
+   sudo deploy/pi5/install_pilot.sh --wall-commit <REVIEWED_FULL_COMMIT> --beam baseline --display native --rtc-battery
    ```
    It finishes by running `pilot_verify.py` and `device_audit.py`. "INSTALL OK" means no FAIL line.
 6. **Reboot**, so the display mode, udev and WirePlumber rules apply from boot. Then:
    ```bash
-   sudo python3 -I /opt/motibeam/wall/tools/pilot_verify.py --display native --compare-bt-with motibeam@192.168.1.203 --play-test
+   sudo python3 -I /opt/motibeam/wall/tools/pilot_verify.py --post-reboot --display native --expect-rtc-battery --compare-bt-with motibeam@192.168.1.203 --play-test
    ```
    - `--play-test` plays one short tone. Confirm that it is heard from the S330.
    - `--compare-bt-with` needs SSH from the Pi 5 to the Pi 4. Without it, leave the option out; the identity check against the chip default still runs.
@@ -93,7 +101,7 @@ This runs only after the Pi 4's 24 h baseline and logger-only stage. Steps 1 and
    - Add the window to `docs/test_annotations.json`.
 2. On the Pi 5: `sudo deploy/pi5/pairing_session.sh open`.
 3. On the iPhone: Settings › Bluetooth › **MotiBeam Pilot 01** › Pair › **Allow** notifications.
-4. On the Pi 5: `sudo deploy/pi5/pairing_session.sh close`. Check that `delivery_metrics.jsonl` shows `ancs_subscribed`, and that a test text appears with its title only.
+4. On the Pi 5: `sudo deploy/pi5/pairing_session.sh close`. Check that `delivery_metrics.jsonl` shows `ancs_subscribed`, and that a test text appears with generic wording only (no sender, no text).
 5. When the Pi 5 tests are done, on the Pi 4: `deploy/pi5/pi4_bt_isolation.sh restore`.
 
 A second test iPhone would remove the need to isolate the Pi 4.
@@ -126,7 +134,7 @@ All commands below run on the Pi 5.
    - logs and history.
 
    It then resets the config to the versioned default and rotates the journal.
-2. Run `pilot_verify.py`. Expected: 0 bonds, no FAIL.
+2. Run `pilot_verify.py --expect-bonds 0`. Expected: no FAIL.
 3. At the participant's home:
    - open a pairing window;
    - the participant pairs **their own** phone;
