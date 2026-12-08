@@ -64,8 +64,9 @@ def attr(aid, s):
     return struct.pack("<BH", aid, len(b)) + b
 
 
-def notif_reply(uid, app, title, msg):
-    return b"\x00" + struct.pack("<I", uid) + attr(0, app) + attr(1, title) + attr(3, msg)
+def notif_reply(uid, app, title, msg, date="20261207T171800"):
+    return (b"\x00" + struct.pack("<I", uid) + attr(0, app) + attr(1, title)
+            + attr(3, msg) + attr(5, date))
 
 
 def app_reply(app, name):
@@ -120,6 +121,19 @@ class ReassemblyTests(unittest.TestCase):
         self.assertEqual(len(self.dev.server.shown), 0)  # waiting on app name
         self.feed_ds(app_reply("com.example.newapp", "New App"), mtu=7)
         self.assertEqual(self.dev.server.shown[0].app_name, "New App")
+
+    def test_metadata_carried(self):
+        self.feed_ns(ns_event(15, cat=1))
+        self.feed_ds(notif_reply(15, "com.apple.MobileSMS", "Caller", "Incoming Call",
+                                 date="20261207T120000"), mtu=20)
+        n = self.dev.server.shown[-1]
+        self.assertEqual((n.category, n.date, n.body), (1, "20261207T120000", "Incoming Call"))
+        self.assertGreater(n.ns_received, 0)
+        self.assertIn('"category": 1', n.json())
+
+    def test_requests_date_attribute(self):
+        self.feed_ns(ns_event(16))
+        self.assertEqual(self.dev.control_point.written[-1][-1], 5)
 
     def test_preexisting_is_ignored(self):
         self.feed_ns(ns_event(12, flags=0x04))

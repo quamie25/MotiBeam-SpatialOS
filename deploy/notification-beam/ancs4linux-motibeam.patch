@@ -1,5 +1,77 @@
+diff --git a/ancs4linux/common/apis.py b/ancs4linux/common/apis.py
+index 9407ee4..fd213c1 100644
+--- a/ancs4linux/common/apis.py
++++ b/ancs4linux/common/apis.py
+@@ -17,6 +17,10 @@ class ShowNotificationData:
+     body: str
+     positive_action: Optional[str]
+     negative_action: Optional[str]
++    # MotiBeam: metadata for latency + call classification
++    date: str = ""
++    category: int = -1
++    ns_received: float = 0.0
+ 
+     def json(self) -> str:
+         return json.dumps(vars(self))
+diff --git a/ancs4linux/observer/ancs/builders.py b/ancs4linux/observer/ancs/builders.py
+index ef0130f..ba61774 100644
+--- a/ancs4linux/observer/ancs/builders.py
++++ b/ancs4linux/observer/ancs/builders.py
+@@ -28,6 +28,7 @@ class GetNotificationAttributes:
+             NotificationAttributeID.Message,
+             USHORT_MAX,
+         )
++        msg += struct.pack("<B", NotificationAttributeID.Date)  # MotiBeam
+         if self.get_positive_action:
+             msg += struct.pack("<B", NotificationAttributeID.PositiveActionLabel)
+         if self.get_negative_action:
+diff --git a/ancs4linux/observer/ancs/parsers.py b/ancs4linux/observer/ancs/parsers.py
+index d6e99a1..1cc2c70 100644
+--- a/ancs4linux/observer/ancs/parsers.py
++++ b/ancs4linux/observer/ancs/parsers.py
+@@ -21,11 +21,12 @@ class Notification:
+     id: int
+     type: EventID
+     flags: EventFlag
++    category: int = 0
+ 
+     @classmethod
+     def parse(cls, data: bytes) -> "Notification":
+-        [type, flags, _, _, id] = struct.unpack("<BBBBI", bytearray(data))
+-        return cls(id=id, type=type, flags=flags)
++        [type, flags, category, _, id] = struct.unpack("<BBBBI", bytearray(data))
++        return cls(id=id, type=type, flags=flags, category=category)
+ 
+     def is_preexisting(self) -> bool:
+         return self.flags & EventFlag.PreExisting > 0
+@@ -68,6 +69,7 @@ class NotificationAttributes:
+     message: str
+     positive_action: Optional[str]
+     negative_action: Optional[str]
++    date: str = ""
+ 
+     @classmethod
+     def parse(cls, data: bytes) -> "NotificationAttributes":
+@@ -76,6 +78,9 @@ class NotificationAttributes:
+         app_id, msg = parse_string(msg)
+         title, msg = parse_string(msg)
+         message, msg = parse_string(msg)
++        date = ""
++        if len(msg) > 0 and msg[0] == NotificationAttributeID.Date:
++            date, msg = parse_string(msg)
+         positive_action = negative_action = None
+         if len(msg) > 0 and msg[0] == NotificationAttributeID.PositiveActionLabel:
+             positive_action, msg = parse_string(msg)
+@@ -88,6 +93,7 @@ class NotificationAttributes:
+             message=message,
+             positive_action=positive_action,
+             negative_action=negative_action,
++            date=date,
+         )
+ 
+ 
 diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
-index 3e99676..d55d3be 100644
+index 3e99676..3453682 100644
 --- a/ancs4linux/observer/device_comm.py
 +++ b/ancs4linux/observer/device_comm.py
 @@ -1,4 +1,6 @@
@@ -9,7 +81,7 @@ index 3e99676..d55d3be 100644
  from typing import TYPE_CHECKING, Dict, List, Set
  
  from ancs4linux.common.apis import ShowNotificationData
-@@ -27,6 +29,11 @@ class DeviceCommunicator:
+@@ -27,6 +29,12 @@ class DeviceCommunicator:
          self.notification_queue: List[ShowNotificationData] = []
          self.awaiting_app_names: Set[str] = set()
          self.known_app_names: Dict[str, str] = dict()
@@ -18,15 +90,20 @@ index 3e99676..d55d3be 100644
 +        self.ds_buffer = bytearray()
 +        self.ds_buffer_t = 0.0
 +        self.ds_expected_attrs: Dict[int, int] = dict()
++        self.ns_meta: Dict[int, tuple] = dict()  # uid -> (category, epoch)
  
      def attach(self) -> None:
          assert self.device.notification_source and self.device.data_source
-@@ -55,20 +62,77 @@ class DeviceCommunicator:
+@@ -55,20 +63,81 @@ class DeviceCommunicator:
              get_positive_action=notification.has_positive_action(),
              get_negative_action=notification.has_negative_action(),
          )
++        self.ns_meta[notification.id] = (notification.category, time.time())
++        if len(self.ns_meta) > 500:
++            for k in list(self.ns_meta)[:-500]:
++                del self.ns_meta[k]
 +        self.ds_expected_attrs[notification.id] = (
-+            3
++            4
 +            + (1 if notification.has_positive_action() else 0)
 +            + (1 if notification.has_negative_action() else 0)
 +        )
@@ -41,7 +118,7 @@ index 3e99676..d55d3be 100644
 +            if len(b) < 5:
 +                return 0
 +            uid = struct.unpack("<I", b[1:5])[0]
-+            want = self.ds_expected_attrs.get(uid, 3)
++            want = self.ds_expected_attrs.get(uid, 4)
 +            i = 5
 +            for _ in range(want):
 +                if i + 3 > len(b):
@@ -104,3 +181,13 @@ index 3e99676..d55d3be 100644
  
      def on_notification_attributes(self, attrs: NotificationAttributes) -> None:
          assert self.device.name
+@@ -83,6 +152,9 @@ class DeviceCommunicator:
+                 body=attrs.message,
+                 positive_action=attrs.positive_action,
+                 negative_action=attrs.negative_action,
++                date=attrs.date,
++                category=self.ns_meta.get(attrs.id, (-1, 0.0))[0],
++                ns_received=self.ns_meta.get(attrs.id, (-1, 0.0))[1],
+             )
+         )
+         self.process_queue()

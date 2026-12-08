@@ -21,19 +21,19 @@ cp -a /etc/bluetooth/main.conf "$B/" 2>/dev/null || true
 tar czf "$B/var-lib-bluetooth.tgz" -C /var/lib bluetooth
 chown -R "$RUN_USER" "$B"; echo "    $B"
 
-step "ancs4linux source @ ${ANCS_COMMIT:0:7} + MotiBeam DataSource patch"
+step "ancs4linux source @ ${ANCS_COMMIT:0:7} + MotiBeam patch (fragment reassembly, date/category metadata)"
 if [ ! -d "$SRC/.git" ]; then
   sudo -u "$RUN_USER" git clone -q https://github.com/pzmarzly/ancs4linux "$SRC"
 fi
 sudo -u "$RUN_USER" git -C "$SRC" fetch -q origin || true
 sudo -u "$RUN_USER" git -C "$SRC" checkout -q -f "$ANCS_COMMIT"
-sudo -u "$RUN_USER" git -C "$SRC" apply "$HERE/ancs4linux-datasource-reassembly.patch"
+sudo -u "$RUN_USER" git -C "$SRC" apply "$HERE/ancs4linux-motibeam.patch"
 
 step "Installing ancs4linux into $VENV (reuses distro PyGObject)"
 mkdir -p /opt/ancs4linux
 [ -x "$VENV/bin/python" ] || python3 -m venv --system-site-packages "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade "$SRC"
-"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m; assert 'ds_buffer' in inspect.getsource(m)"
+"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src"
 for b in ancs4linux-observer ancs4linux-advertising ancs4linux-ctl; do ln -sfn "$VENV/bin/$b" /usr/local/bin/$b; done
 sudo -u "$RUN_USER" git -C "$SRC" checkout -q -- .   # leave the source clean
 
@@ -58,6 +58,13 @@ if [ -d "$LIVE" ] && [ "$(readlink -f "$LIVE")" != "$REPO" ]; then
   [ -f "$LIVE/notification_cards.py" ] && cp -a "$LIVE/notification_cards.py" "$B/"
   install -m644 -o "$RUN_USER" "$REPO/notification_cards.py" "$LIVE/notification_cards.py"
 fi
+
+step "Bluetooth audio profiles off (the wall is never the phone's speaker/headset)"
+# Revert: sudo deploy/notification-beam/restore-bt-audio.sh
+WP_DIR="$UHOME/.config/wireplumber/wireplumber.conf.d"
+sudo -u "$RUN_USER" mkdir -p "$WP_DIR"
+sudo -u "$RUN_USER" install -m644 "$HERE/wireplumber/90-motibeam-no-bt-audio.conf" "$WP_DIR/"
+sudo -u "$RUN_USER" XDG_RUNTIME_DIR="/run/user/$(id -u "$RUN_USER")" systemctl --user restart wireplumber || true
 
 step "Cutover: legacy listener off, ancs4linux + bridge on"
 systemctl daemon-reload

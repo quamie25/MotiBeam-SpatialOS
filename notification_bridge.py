@@ -53,6 +53,14 @@ DISMISS_MAX = 100
 
 STATE_DIR = os.path.expanduser("~/.local/state/motibeam")
 SEEN_FILE = os.path.join(STATE_DIR, "bridge_seen.json")
+# Delivery metrics: one JSON object per line. Metadata only -- never title or
+# body text. Persistent (survives reboot) so pilot runs can be reviewed.
+METRICS_FILE = os.path.join(STATE_DIR, "delivery_metrics.jsonl")
+METRICS_MAX_BYTES = 5 * 1024 * 1024
+
+ANCS_NS_UUID = "9fbf120d-6301-42d9-8c58-25e699a21dbd"
+# ANCS CategoryID -> wall category
+ANCS_CATEGORY = {1: "call", 2: "missed_call", 3: "voicemail"}
 SEEN_TTL = 15 * 60  # identical content within 15 min = duplicate
 
 CONFIG_PATH = os.path.expanduser("~/.config/motibeam/notification_beam.json")
@@ -203,6 +211,34 @@ class Seen:
         return False
 
 
+def metric(event, **fields):
+    """Append one metadata-only record to the metrics log."""
+    rec = {"t": round(time.time(), 3), "event": event}
+    rec.update({k: v for k, v in fields.items() if v is not None})
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        if os.path.exists(METRICS_FILE) and os.path.getsize(METRICS_FILE) > METRICS_MAX_BYTES:
+            os.replace(METRICS_FILE, METRICS_FILE + ".1")
+        with open(METRICS_FILE, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception as e:
+        log("metrics write failed:", e)
+    return rec
+
+
+def ancs_date_epoch(s):
+    """ANCS Date attribute ('yyyyMMdd'T'HHmmSS', phone local time) -> epoch."""
+    try:
+        return time.mktime(time.strptime(s.strip()[:15], "%Y%m%dT%H%M%S"))
+    except Exception:
+        return None
+
+
+def device_tag(path):
+    """Short stable tag for a BlueZ device path (no raw MAC in metrics)."""
+    return hashlib.sha1(str(path).encode()).hexdigest()[:8]
+
+
 def content_key(device, app_id, title, body):
     raw = "%s|%s|%s|%s" % (device, app_id, title, body)
     return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
@@ -213,6 +249,8 @@ class Bridge:
     def __init__(self):
         self.seen = Seen()
         self.shown_ids = {}  # observer id -> content key currently on spool
+        self.shown_meta = {}  # observer id -> (category, shown_at) for removal timing
+        self.bt_down_at = {}  # device tag -> time link went down (reconnect timing)
         self.status = {
             "observer_present": False,
             "started": time.time(),
@@ -259,25 +297,41 @@ class Bridge:
         title = _strip(d.get("title"))
         body = _strip(d.get("body"))
         device = str(d.get("device_handle") or "")
-        is_call = app_id.lower() in CALL_APPS
+        ancs_cat = int(d.get("category", -1))
+        if ancs_cat in ANCS_CATEGORY:
+            category = ANCS_CATEGORY[ancs_cat]
+        elif app_id.lower() in CALL_APPS:
+            category = "call"
+        else:
+            category = "message"
+        is_call = category == "call"
+
+        sent = ancs_date_epoch(str(d.get("date") or ""))
+        ns_rx = float(d.get("ns_received") or 0) or None
+        m = dict(id=nid, app=app, category=category, ancs_category=ancs_cat,
+                 title_chars=len(title), body_chars=len(body),
+                 latency_s=round(now - sent, 1) if sent else None,
+                 pi_pipeline_ms=int((now - ns_rx) * 1000) if ns_rx else None)
 
         key = content_key(device, app_id, title, body)
         if self.shown_ids.get(nid) == key or self.seen.check_and_add(key):
             self.status["duplicates"] += 1
             log("duplicate dropped: id=%d app=%s" % (nid, app))
+            metric("duplicate", **m)
             return None
 
         cfg = load_config()
+        reason = None
         if not cfg.get("enabled", True):
+            reason = "disabled"
+        elif in_quiet_hours(cfg) and not (is_call and cfg.get("calls_bypass_quiet_hours")):
+            reason = "quiet_hours"
+        elif app_filtered(cfg, app, app_id):
+            reason = "app_filter"
+        if reason:
             self.status["filtered"] += 1
-            return None
-        if in_quiet_hours(cfg) and not (is_call and cfg.get("calls_bypass_quiet_hours")):
-            self.status["filtered"] += 1
-            log("quiet hours - suppressed: app=%s" % app)
-            return None
-        if app_filtered(cfg, app, app_id):
-            self.status["filtered"] += 1
-            log("filtered app: %s" % app)
+            log("filtered (%s): app=%s" % (reason, app))
+            metric("filtered", reason=reason, **m)
             return None
 
         mode = cfg.get("privacy_mode", "full")
@@ -297,9 +351,11 @@ class Bridge:
             "title": title or app,
             "body": body,
             "card_seconds": int(cfg.get("card_seconds", 12)),
-            "category": "call" if is_call else "message",
+            "category": category,
             "source": "ancs4linux",
         }
+        if sent:
+            entry["phone_ts"] = sent
         q = _read_json_list(SPOOL_FILE)
         q.append(entry)
         _atomic_write_json(SPOOL_FILE, q[-SPOOL_MAX:])
@@ -307,16 +363,25 @@ class Bridge:
         if len(self.shown_ids) > 200:
             for k in list(self.shown_ids)[:-200]:
                 del self.shown_ids[k]
+        self.shown_meta[nid] = (category, now)
+        if len(self.shown_meta) > 200:
+            for k in list(self.shown_meta)[:-200]:
+                del self.shown_meta[k]
         self.status["shown"] += 1
-        log(">> WALL: id=%d app=%s category=%s" % (nid, app, entry["category"]))
+        log(">> WALL: id=%d app=%s category=%s latency=%ss" % (nid, app, category, m["latency_s"]))
+        metric("shown", **m)
         return entry
 
     def handle_dismiss(self, nid, now=None):
         now = now or time.time()
         self.status["last_event"] = now
         if nid not in self.shown_ids:
-            return False  # never reached the wall (pre-existing / filtered)
+            metric("removed_unshown", id=nid)  # pre-existing / filtered
+            return False
         self.shown_ids.pop(nid, None)
+        cat, shown_at = self.shown_meta.pop(nid, (None, None))
+        metric("removed", id=nid, category=cat,
+               on_wall_s=round(now - shown_at, 1) if shown_at else None)
         d = _read_json_list(DISMISS_FILE)
         d.append({"id": nid, "ts": now})
         _atomic_write_json(DISMISS_FILE, d[-DISMISS_MAX:])
@@ -330,7 +395,45 @@ class Bridge:
         present = bool(new)
         self.status["observer_present"] = present
         log("ancs4linux observer", "UP" if present else "DOWN")
+        metric("observer_up" if present else "observer_down")
         self.write_status()
+
+    # ---- BlueZ link + ANCS subscription evidence (read-only observation)
+    def on_bluez_props(self, iface, changed, invalidated, path=None):
+        try:
+            now = time.time()
+            if iface == "org.bluez.Device1" and "Connected" in changed:
+                tag = device_tag(path)
+                if bool(changed["Connected"]):
+                    down = self.bt_down_at.pop(tag, None)
+                    self.status["phone_connected"] = True
+                    metric("bt_connected", device=tag,
+                           down_for_s=round(now - down, 1) if down else None)
+                    log("phone link UP dev=%s" % tag)
+                else:
+                    self.bt_down_at[tag] = now
+                    self.status["phone_connected"] = False
+                    self.status["ancs_subscribed"] = False
+                    metric("bt_disconnected", device=tag)
+                    log("phone link DOWN dev=%s" % tag)
+            elif iface == "org.bluez.GattCharacteristic1" and "Notifying" in changed:
+                ch = dbus.Interface(dbus.SystemBus().get_object("org.bluez", path),
+                                    "org.freedesktop.DBus.Properties")
+                uuid = str(ch.Get("org.bluez.GattCharacteristic1", "UUID")).lower()
+                if uuid != ANCS_NS_UUID:
+                    return
+                tag = device_tag(str(path).split("/service")[0])
+                on = bool(changed["Notifying"])
+                self.status["ancs_subscribed"] = on
+                if on:
+                    self.status["ancs_subscribed_at"] = now
+                metric("ancs_subscribed" if on else "ancs_unsubscribed", device=tag)
+                log("ANCS subscription %s dev=%s" % ("ON" if on else "OFF", tag))
+            else:
+                return
+            self.write_status()
+        except Exception as e:
+            log("bluez watch error:", e)
 
 
 def main():
@@ -348,10 +451,29 @@ def main():
     bus.add_signal_receiver(bridge.on_owner_changed, signal_name="NameOwnerChanged",
                             dbus_interface="org.freedesktop.DBus",
                             arg0=OBSERVER_NAME)
+    bus.add_signal_receiver(bridge.on_bluez_props, signal_name="PropertiesChanged",
+                            dbus_interface="org.freedesktop.DBus.Properties",
+                            bus_name="org.bluez", path_keyword="path")
     try:
         bridge.status["observer_present"] = bool(bus.name_has_owner(OBSERVER_NAME))
     except Exception:
         pass
+    # Snapshot current link / subscription state at startup.
+    try:
+        objs = dbus.Interface(bus.get_object("org.bluez", "/"),
+                              "org.freedesktop.DBus.ObjectManager").GetManagedObjects()
+        bridge.status["phone_connected"] = any(
+            bool(i["org.bluez.Device1"].get("Connected")) and bool(i["org.bluez.Device1"].get("Paired"))
+            for i in objs.values() if "org.bluez.Device1" in i)
+        bridge.status["ancs_subscribed"] = any(
+            str(i["org.bluez.GattCharacteristic1"].get("UUID", "")).lower() == ANCS_NS_UUID
+            and bool(i["org.bluez.GattCharacteristic1"].get("Notifying"))
+            for i in objs.values() if "org.bluez.GattCharacteristic1" in i)
+    except Exception as e:
+        log("bluez snapshot failed:", e)
+    metric("bridge_start", observer_present=bridge.status["observer_present"],
+           phone_connected=bridge.status.get("phone_connected"),
+           ancs_subscribed=bridge.status.get("ancs_subscribed"))
     log("READY. observer present=%s. spool=%s" % (bridge.status["observer_present"], SPOOL_FILE))
     bridge.write_status()
 

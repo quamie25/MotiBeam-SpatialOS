@@ -116,6 +116,10 @@ class NotificationCards:
                 secs = max(MIN_CARD_SECONDS, secs // 2)   # backlog: keep moving
             self._active = nxt
             self._active_until = now + secs
+            # Display evidence for latency measurement: id + category only.
+            print("[notif] displayed id=%s category=%s wall_lag_ms=%d" % (
+                nxt.get("id"), nxt.get("category"),
+                int((now - float(nxt.get("ts", now))) * 1000)), flush=True)
 
     @staticmethod
     def _wrap(text, font, max_w, max_lines=3):

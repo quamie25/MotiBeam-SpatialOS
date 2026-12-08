@@ -27,6 +27,8 @@ import notification_bridge as nb  # noqa: E402
 
 nb.SEEN_FILE = os.path.join(TMP, "seen.json")
 nb.CONFIG_PATH = os.path.join(TMP, "cfg.json")
+nb.STATE_DIR = TMP
+nb.METRICS_FILE = os.path.join(TMP, "metrics.jsonl")
 
 import pygame  # noqa: E402
 import notification_cards as nc  # noqa: E402
@@ -43,10 +45,20 @@ def cfg(**kw):
         json.dump(c, f)
 
 
-def notif(i, app_id="com.apple.MobileSMS", title="Alice", body="Hello", name="Messages"):
+def notif(i, app_id="com.apple.MobileSMS", title="Alice", body="Hello", name="Messages",
+          category=4, date=None):
     return {"device_name": "iPhone", "device_handle": "/org/bluez/hci0/dev_X",
             "app_id": app_id, "app_name": name, "id": i, "title": title, "body": body,
-            "positive_action": None, "negative_action": None}
+            "positive_action": None, "negative_action": None, "category": category,
+            "date": date if date is not None else time.strftime("%Y%m%dT%H%M%S"),
+            "ns_received": time.time()}
+
+
+def metrics():
+    try:
+        return [json.loads(l) for l in open(nb.METRICS_FILE)]
+    except FileNotFoundError:
+        return []
 
 
 def reset():
@@ -125,6 +137,31 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(self.b.handle_dismiss(50))
         self.assertFalse(self.b.handle_dismiss(51))
         self.assertEqual(nb._read_json_list(nb.DISMISS_FILE)[-1]["id"], 50)
+
+    def test_ancs_category_mapping(self):
+        self.b.handle_show(notif(60, app_id="com.apple.mobilephone", body="Incoming Call", category=1))
+        self.b.handle_show(notif(61, app_id="com.apple.mobilephone", body="Missed Call", category=2))
+        self.b.handle_show(notif(62, app_id="com.apple.mobilephone", body="Voicemail", category=3))
+        self.assertEqual([e["category"] for e in spool()], ["call", "missed_call", "voicemail"])
+
+    def test_legacy_payload_without_metadata(self):
+        d = notif(63); del d["category"]; del d["date"]; del d["ns_received"]
+        self.assertEqual(self.b.handle_show(d)["category"], "message")
+
+    def test_latency_and_metrics_have_no_content(self):
+        sent = time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() - 3))
+        self.b.handle_show(notif(64, title="SECRET-TITLE", body="SECRET-BODY-123", date=sent))
+        self.b.handle_show(notif(64, title="SECRET-TITLE", body="SECRET-BODY-123", date=sent))
+        cfg(app_blocklist=["messages"])
+        self.b.handle_show(notif(65, title="SECRET-TITLE", body="other SECRET"))
+        self.b.handle_dismiss(64)
+        m = metrics()
+        self.assertEqual([r["event"] for r in m], ["shown", "duplicate", "filtered", "removed"])
+        self.assertTrue(2.0 <= m[0]["latency_s"] <= 5.0)
+        self.assertGreaterEqual(m[0]["pi_pipeline_ms"], 0)
+        self.assertEqual(m[0]["body_chars"], len("SECRET-BODY-123"))
+        raw = open(nb.METRICS_FILE).read()
+        self.assertNotIn("SECRET", raw)
 
     def test_spool_cap(self):
         for i in range(30):

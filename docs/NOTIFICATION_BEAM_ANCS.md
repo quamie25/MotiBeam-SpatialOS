@@ -27,12 +27,12 @@ ancs4linux-advertising                         DismissNotification(id)   /opt/mo
 | `notification_cards.py` | MotiBeam | Renderer hook (unchanged drawing). Now queues bursts instead of overwriting, lets calls preempt, takes a card down when the phone removes it, never replays stale cards after a restart. |
 
 ### MotiBeam patch to ancs4linux
-`deploy/notification-beam/ancs4linux-datasource-reassembly.patch`.
+`deploy/notification-beam/ancs4linux-motibeam.patch`.
 Upstream asks the phone for full-length title/message but parses each
 DataSource BLE notification as a complete reply. iOS splits replies longer
 than the ATT MTU across several notifications, so any long text (or two
 replies back to back) was lost or mis-parsed. The patch buffers fragments
-until a reply is complete. `tests/test_ancs_reassembly.py` fails 3/7 on
+until a reply is complete. `tests/test_ancs_reassembly.py` (9 tests) failed 3/7 fragmentation cases on
 upstream, passes 7/7 patched.
 
 ## Install / upgrade (idempotent)
@@ -83,6 +83,29 @@ bluetoothctl info <PHONE_MAC> | grep -E "Connected|Paired"
 Config file `~/.config/motibeam/notification_beam.json` is re-read on every
 notification; no restart needed.
 
+## Approved V0.1 configuration (2026-12-07)
+
+- **No Bluetooth call/media audio on the wall.** `wireplumber/90-motibeam-no-bt-audio.conf`
+  (installed to `~/.config/wireplumber/wireplumber.conf.d/`) stops PipeWire registering
+  HFP/A2DP, so the iPhone keeps call audio. Undo: `sudo deploy/notification-beam/restore-bt-audio.sh`.
+- **Quiet hours 22:00-07:00 retained; `calls_bypass_quiet_hours: true`** (user-configurable
+  in `~/.config/motibeam/notification_beam.json`).
+
+## Delivery metrics (metadata only)
+
+`~/.local/state/motibeam/delivery_metrics.jsonl`, one JSON object per line, persistent.
+Events: `shown`, `duplicate`, `filtered` (reason), `removed` (on_wall_s), `removed_unshown`,
+`bt_connected` (down_for_s), `bt_disconnected`, `ancs_subscribed`, `ancs_unsubscribed`,
+`observer_up/down`, `bridge_start`. Fields include `latency_s` (iPhone Date attribute ->
+wall spool, 1 s resolution, phone and Pi clocks both NTP), `pi_pipeline_ms` (ANCS event ->
+spool), `title_chars`/`body_chars`. Never titles or bodies.
+The renderer logs `[notif] displayed id=.. category=.. wall_lag_ms=..` to `/tmp/motibeam.log`.
+
+```bash
+python3 ~/wt-ancs/tools/delivery_report.py --since-minutes 60   # summary + timeline
+bash ~/wt-ancs/tools/live_monitor.sh                            # live, metadata only
+```
+
 ## Root causes found in the legacy listener (`ancs_listen.py` v6.1)
 
 1. **No resubscribe after reconnect (main cause of missed notifications).**
@@ -115,9 +138,6 @@ report / next commit. Not claimed here until observed.
 
 ## Known limits / open items
 
-- The iPhone is also bonded for classic audio (HFP hands-free + A2DP).
-  iOS may route **call audio** to the Pi when it connects. Decide whether the
-  wall should be a speakerphone; if not, disable those profiles for this phone.
 - ancs4linux gives up a subscribe attempt after 120 s of failures until the
   next connect/property change (upstream TaskRestarter).
 - Advertising daemon logs at DEBUG every 5 s (journal noise only).
