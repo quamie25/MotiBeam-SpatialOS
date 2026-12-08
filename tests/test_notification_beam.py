@@ -29,12 +29,14 @@ nb.SEEN_FILE = os.path.join(TMP, "seen.json")
 nb.CONFIG_PATH = os.path.join(TMP, "cfg.json")
 nb.STATE_DIR = TMP
 nb.METRICS_FILE = os.path.join(TMP, "metrics.jsonl")
+nb.DASH_FILE = os.path.join(TMP, "dashboard_state.json")
 
 import pygame  # noqa: E402
 import notification_cards as nc  # noqa: E402
 
 nc.SPOOL_FILE = nb.SPOOL_FILE
 nc.DISMISS_FILE = nb.DISMISS_FILE
+nc.DASH_FILE = nb.DASH_FILE
 
 
 def cfg(**kw):
@@ -171,7 +173,7 @@ class BridgeTests(unittest.TestCase):
         self.b.handle_show(notif(65, title="SECRET-TITLE", body="other SECRET"))
         self.b.handle_dismiss(64)
         m = metrics()
-        self.assertEqual([r["event"] for r in m], ["shown", "duplicate", "filtered", "removed"])
+        self.assertEqual([r["event"] for r in m], ["shown", "duplicate", "filtered", "pending_cleared", "removed"])
         self.assertTrue(2.0 <= m[0]["latency_s"] <= 5.0)
         self.assertGreaterEqual(m[0]["pi_pipeline_ms"], 0)
         self.assertEqual(m[0]["body_chars"], len("SECRET-BODY-123"))
@@ -182,6 +184,151 @@ class BridgeTests(unittest.TestCase):
         for i in range(30):
             self.b.handle_show(notif(100 + i, body="m%d" % i))
         self.assertEqual(len(spool()), nb.SPOOL_MAX)
+
+
+def dash():
+    if not os.path.exists(nb.DASH_FILE):
+        return {"counts": {"missed_call": 0, "voicemail": 0, "message": 0, "other": 0}}
+    with open(nb.DASH_FILE) as f:
+        return json.load(f)
+
+
+FIXED_DATE = time.strftime("%Y%m%dT%H%M%S")
+
+
+def pre(i, **kw):
+    kw.setdefault("date", FIXED_DATE)
+    d = notif(i, **kw)
+    d["preexisting"] = True
+    return d
+
+
+class PendingStoreTests(unittest.TestCase):
+    """Dashboard pending store: add/remove, reconnect resync, privacy."""
+
+    def setUp(self):
+        reset()
+        for f in (nb.DASH_FILE,):
+            if os.path.exists(f):
+                os.unlink(f)
+        cfg()
+        self.b = nb.Bridge()
+        self.b.seen = nb.Seen(nb.SEEN_FILE)
+
+    def sync(self, *items, complete=True):
+        self.b.handle_sync({"state": "started", "device_handle": "/x"})
+        for d in items:
+            self.b.handle_show(d)
+        self.b.handle_sync({"state": "complete", "complete": complete,
+                            "replayed": len(items), "missing_details": 0})
+
+    def test_fresh_message_pending_until_removed(self):
+        self.b.handle_show(notif(1))
+        self.assertEqual(dash()["counts"]["message"], 1)
+        self.b.handle_dismiss(1)
+        self.assertEqual(dash()["counts"]["message"], 0)
+
+    def test_counts_only_by_default_no_names_or_text_on_disk(self):
+        self.b.handle_show(notif(2, title="SECRET-NAME", body="SECRET-BODY"))
+        raw = open(nb.DASH_FILE).read()
+        self.assertNotIn("SECRET", raw)
+        self.assertEqual(dash()["privacy"], "count")
+        self.assertFalse(dash()["enabled"])
+
+    def test_names_mode_keeps_sender_never_body(self):
+        cfg(dashboard_privacy="names")
+        self.b.handle_show(notif(3, title="Anne", body="SECRET-BODY"))
+        raw = open(nb.DASH_FILE).read()
+        self.assertIn("Anne", raw)
+        self.assertNotIn("SECRET", raw)
+        cfg(dashboard_privacy="count")       # opting out strips names
+        self.b.write_dashboard()
+        self.assertNotIn("Anne", open(nb.DASH_FILE).read())
+
+    def test_state_file_is_owner_only(self):
+        self.b.handle_show(notif(4))
+        self.assertEqual(os.stat(nb.DASH_FILE).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(nb.DASH_FILE)).st_mode & 0o077, 0)
+
+    def test_replay_gives_no_card_but_is_pending(self):
+        self.sync(pre(5))
+        self.assertEqual(spool(), [])
+        self.assertEqual(dash()["counts"]["message"], 1)
+        self.assertEqual(dash()["link"]["state"], "synced")
+
+    def test_complete_replay_prunes_items_cleared_while_away(self):
+        self.b.handle_show(notif(6, title="A", body="kept", date=FIXED_DATE))
+        self.b.handle_show(notif(7, title="B", body="read on phone while away", date=FIXED_DATE))
+        self.b.link("disconnected")
+        self.sync(pre(1006, title="A", body="ke"))       # new session id, short body
+        self.assertEqual(dash()["counts"]["message"], 1)
+        # and the matched item is removable by its new-session id
+        self.b.handle_dismiss(1006)
+        self.assertEqual(dash()["counts"]["message"], 0)
+
+    def test_incomplete_replay_keeps_everything_and_is_uncertain(self):
+        self.b.handle_show(notif(8, title="A", body="x", date=FIXED_DATE))
+        self.b.handle_show(notif(9, title="B", body="y", date=FIXED_DATE))
+        self.sync(pre(1008, title="A", body="x"), complete=False)
+        self.assertEqual(dash()["counts"]["message"], 2)
+        self.assertEqual(dash()["link"]["state"], "uncertain")
+
+    def test_identical_messages_count_twice(self):
+        self.b.handle_show(notif(10, body="ok", date=FIXED_DATE))
+        self.b.handle_show(notif(11, body="ok", date=FIXED_DATE))
+        self.assertEqual(dash()["counts"]["message"], 2)
+        self.b.handle_show(notif(11, body="ok", date=FIXED_DATE))           # iOS Modified re-send
+        self.assertEqual(dash()["counts"]["message"], 2)
+
+    def test_replay_matches_duplicates_one_to_one(self):
+        self.b.handle_show(notif(12, body="ok", date=FIXED_DATE))
+        self.b.handle_show(notif(13, body="ok", date=FIXED_DATE))
+        self.sync(pre(1012, body="ok"))                     # one cleared while away
+        self.assertEqual(dash()["counts"]["message"], 1)
+
+    def test_missed_call_only_from_ios_category(self):
+        phone = dict(app_id="com.apple.mobilephone", name="Phone", title="Bob")
+        self.b.handle_show(notif(14, body="Incoming Call", category=1, **phone))
+        self.b.handle_dismiss(14)                           # declined / answered
+        self.assertEqual(dash()["counts"]["missed_call"], 0)
+        self.b.handle_show(notif(15, body="Missed Call", category=2, **phone))
+        self.b.handle_show(notif(16, body="Voicemail", category=3, **phone))
+        c = dash()["counts"]
+        self.assertEqual((c["missed_call"], c["voicemail"], c["message"]), (1, 1, 0))
+
+    def test_active_call_never_pending(self):
+        d = notif(17, app_id="com.apple.mobilephone", body="x", category=12)
+        self.b.handle_show(d)
+        self.assertEqual(sum(dash()["counts"].values()) if os.path.exists(nb.DASH_FILE) else 0, 0)
+
+    def test_other_apps_bucketed_separately(self):
+        self.b.handle_show(notif(18, app_id="com.google.Gmail", name="Gmail", category=6))
+        self.assertEqual(dash()["counts"]["other"], 1)
+
+    def test_quiet_hours_suppress_card_but_still_pending(self):
+        cfg(quiet_hours={"start": "00:00", "end": "23:59"})
+        self.assertIsNone(self.b.handle_show(notif(19)))
+        self.assertEqual(dash()["counts"]["message"], 1)
+
+    def test_blocked_app_never_pending(self):
+        cfg(app_blocklist=["messages"])
+        self.b.handle_show(notif(20))
+        self.assertFalse(os.path.exists(nb.DASH_FILE) and dash()["counts"]["message"])
+
+    def test_link_states(self):
+        self.b.link("disconnected")
+        self.assertEqual(dash()["link"]["state"], "disconnected")
+        self.b.handle_sync({"state": "started"})
+        self.assertEqual(dash()["link"]["state"], "syncing")
+        self.b.handle_sync({"state": "complete", "complete": True})
+        self.assertEqual(dash()["link"]["state"], "synced")
+        self.assertIsNotNone(dash()["link"]["last_sync"])
+
+    def test_store_survives_bridge_restart(self):
+        self.b.handle_show(notif(21))
+        b2 = nb.Bridge()
+        self.assertEqual(b2.store.counts()["message"], 1)
+        self.assertEqual(b2.store.link["state"], "unknown")   # not trusted yet
 
 
 class RendererTests(unittest.TestCase):
@@ -251,6 +398,83 @@ class RendererTests(unittest.TestCase):
             f.write("{not json")
         self.tick()
         self.assertIsNone(self.r._active)
+
+
+class DashboardRenderTests(unittest.TestCase):
+    """Headless checks of the persistent dashboard panel."""
+
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+        cls.screen = pygame.display.set_mode((1280, 720))
+
+    def setUp(self):
+        reset()
+        if os.path.exists(nb.DASH_FILE):
+            os.unlink(nb.DASH_FILE)
+        self.r = nc.NotificationCards()
+
+    def write(self, **kw):
+        st = {"v": 1, "enabled": True, "privacy": "count", "show_other": False,
+              "recent_minutes": 30, "items": [],
+              "link": {"state": "synced", "since": time.time(), "last_sync": time.time()}}
+        st.update(kw)
+        with open(nb.DASH_FILE, "w") as f:
+            json.dump(st, f)
+        self.r._dashboard._last_poll = 0
+        self.r._dashboard._mtime = None
+
+    def draw(self):
+        self.screen.fill((0, 0, 0))
+        self.r._last_poll = 0
+        self.r.draw(self.screen)
+        return self.r._dashboard._surf if self.r._dashboard._state and \
+            self.r._dashboard._state.get("enabled") else None
+
+    def test_disabled_draws_nothing(self):
+        self.write(enabled=False)
+        self.assertIsNone(self.draw())
+        self.assertEqual(self.screen.get_at((1100, 300))[:3], (0, 0, 0))
+
+    def test_missing_or_bad_state_is_harmless(self):
+        self.assertIsNone(self.draw())
+        with open(nb.DASH_FILE, "w") as f:
+            f.write("{not json")
+        self.assertIsNone(self.draw())
+
+    def test_all_caught_up_only_when_synced(self):
+        for state, trusted in (("synced", True), ("syncing", False), ("reconnecting", False),
+                               ("disconnected", False), ("uncertain", False), ("unknown", False)):
+            self.assertEqual(nc.DashboardPanel.status_lines({"state": state}, time.time())[3],
+                             trusted, state)
+
+    def test_panel_below_clock_and_above_ticker(self):
+        now = time.time()
+        self.write(items=[{"kind": "missed_call", "t": now}, {"kind": "message", "t": now},
+                          {"kind": "voicemail", "t": now}, {"kind": "message", "t": now - 7200}],
+                   privacy="names")
+        surf = self.draw()
+        self.assertIsNotNone(surf)
+        top = int(720 * nc.TOP_CLEAR_FRAC)
+        self.assertGreaterEqual(top, 145)                       # clock ends ~y=140
+        self.assertLessEqual(top + surf.get_height(), int(720 * nc.BOTTOM_CLEAR_FRAC))
+        self.assertEqual(self.screen.get_at((1100, 100))[:3], (0, 0, 0))  # clock area untouched
+
+    def test_card_starts_below_clock(self):
+        b = nb.Bridge()
+        b.seen = nb.Seen(nb.SEEN_FILE)
+        b.handle_show(notif(901))
+        self.screen.fill((0, 0, 0))
+        self.r._last_poll = 0
+        self.r.draw(self.screen)
+        self.assertIsNotNone(self.r._active)
+        self.assertEqual(self.screen.get_at((1100, 100))[:3], (0, 0, 0))
+        self.assertNotEqual(self.screen.get_at((1100, 160))[:3], (0, 0, 0))
+
+    def test_relative_times(self):
+        now = time.time()
+        self.assertEqual(nc._ago(now - 30, now), "just now")
+        self.assertEqual(nc._ago(now - 600, now), "10 min ago")
 
 
 if __name__ == "__main__":

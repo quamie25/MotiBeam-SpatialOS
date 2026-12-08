@@ -81,10 +81,10 @@ index 824400f..905c4d1 100644
      def disable_advertising(self, hci_address: str) -> None:
          if hci_address not in self.active_advertisements:
 diff --git a/ancs4linux/common/apis.py b/ancs4linux/common/apis.py
-index 9407ee4..fd213c1 100644
+index 9407ee4..8e2661f 100644
 --- a/ancs4linux/common/apis.py
 +++ b/ancs4linux/common/apis.py
-@@ -17,6 +17,10 @@ class ShowNotificationData:
+@@ -17,6 +17,11 @@ class ShowNotificationData:
      body: str
      positive_action: Optional[str]
      negative_action: Optional[str]
@@ -92,16 +92,45 @@ index 9407ee4..fd213c1 100644
 +    date: str = ""
 +    category: int = -1
 +    ns_received: float = 0.0
++    preexisting: bool = False  # MotiBeam: part of the reconnect replay
  
      def json(self) -> str:
          return json.dumps(vars(self))
+@@ -53,6 +58,12 @@ class ObserverAPI(ABC):
+ 
+     DismissNotification: Signal
+ 
++    # MotiBeam: replay bracketing so consumers can resync pending state.
++    def emit_sync_state(self, data: dict) -> None:
++        self.SyncState(json.dumps(data))
++
++    SyncState: Signal
++
+ 
+ class AdvertisingAPI(ABC):
+     interface = "ancs4linux.Advertising"
 diff --git a/ancs4linux/observer/ancs/builders.py b/ancs4linux/observer/ancs/builders.py
-index ef0130f..ba61774 100644
+index ef0130f..593a416 100644
 --- a/ancs4linux/observer/ancs/builders.py
 +++ b/ancs4linux/observer/ancs/builders.py
-@@ -28,6 +28,7 @@ class GetNotificationAttributes:
+@@ -16,6 +16,8 @@ class GetNotificationAttributes:
+     id: int
+     get_positive_action: bool
+     get_negative_action: bool
++    title_max: int = USHORT_MAX     # MotiBeam: short replay requests
++    message_max: int = USHORT_MAX
+ 
+     def to_list(self) -> List[int]:
+         msg = struct.pack(
+@@ -24,10 +26,11 @@ class GetNotificationAttributes:
+             self.id,
+             NotificationAttributeID.AppIdentifier,
+             NotificationAttributeID.Title,
+-            USHORT_MAX,
++            self.title_max,
              NotificationAttributeID.Message,
-             USHORT_MAX,
+-            USHORT_MAX,
++            self.message_max,
          )
 +        msg += struct.pack("<B", NotificationAttributeID.Date)  # MotiBeam
          if self.get_positive_action:
@@ -267,17 +296,23 @@ index 08e7f8c..9b51711 100644
              and self.notification_source
              and self.control_point
 diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
-index 3e99676..8cbaf49 100644
+index 3e99676..b87a216 100644
 --- a/ancs4linux/observer/device_comm.py
 +++ b/ancs4linux/observer/device_comm.py
-@@ -1,4 +1,6 @@
+@@ -1,6 +1,12 @@
++import collections
++import logging
  import random
 +import struct
 +import time
  from typing import TYPE_CHECKING, Dict, List, Set
  
++from gi.repository import GLib  # type: ignore
++
  from ancs4linux.common.apis import ShowNotificationData
-@@ -27,6 +29,12 @@ class DeviceCommunicator:
+ from ancs4linux.common.dbus import Variant
+ from ancs4linux.observer.ancs.builders import (
+@@ -27,6 +33,23 @@ class DeviceCommunicator:
          self.notification_queue: List[ShowNotificationData] = []
          self.awaiting_app_names: Set[str] = set()
          self.known_app_names: Dict[str, str] = dict()
@@ -286,38 +321,150 @@ index 3e99676..8cbaf49 100644
 +        self.ds_buffer = bytearray()
 +        self.ds_buffer_t = 0.0
 +        self.ds_expected_attrs: Dict[int, int] = dict()
-+        self.ns_meta: Dict[int, tuple] = dict()  # uid -> (category, epoch)
++        self.ns_meta: Dict[int, tuple] = dict()  # uid -> (category, epoch, preexisting)
++        # MotiBeam: PreExisting replay tracking (see SyncState)
++        self.sync_t0 = time.monotonic()
++        self.sync_last = self.sync_t0
++        self.sync_seen: Set[int] = set()
++        self.sync_waiting: Set[int] = set()
++        self.sync_done = False
++        # MotiBeam: serialised Control Point requests
++        self.fresh_q: collections.deque = collections.deque()
++        self.replay_q: collections.deque = collections.deque()
++        self.in_flight = None  # (kind, key, msg, sent_monotonic, attempts)
++        self.req_stats = {"sent": 0, "retried": 0, "failed": 0}
  
      def attach(self) -> None:
          assert self.device.notification_source and self.device.data_source
-@@ -47,7 +55,10 @@ class DeviceCommunicator:
+@@ -34,6 +57,13 @@ class DeviceCommunicator:
+         self.device.notification_source.PropertiesChanged.connect(self.on_ns_change)
+         self.device.data_source.PropertiesChanged.disconnect()
+         self.device.data_source.PropertiesChanged.connect(self.on_ds_change)
++        self.sync_t0 = self.sync_last = time.monotonic()
++        self.device.server.emit_sync_state(
++            {"state": "started", "device_handle": self.device.path,
++             "session": self.id}
++        )
++        GLib.timeout_add(250, self._sync_tick)
++        GLib.timeout_add(500, self._req_watchdog)
+ 
+     def on_ns_change(
+         self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
+@@ -44,19 +74,143 @@ class DeviceCommunicator:
+         notification = Notification.parse(changes["Value"].unpack())
+         if notification.type == EventID.NotificationAdded and notification.is_fresh():
+             self.ask_for_notification_details(notification)
++        elif notification.type == EventID.NotificationAdded:  # MotiBeam replay
++            self.sync_last = time.monotonic()
++            self.sync_seen.add(notification.id)
++            self.sync_waiting.add(notification.id)
++            self.ask_for_notification_details(notification, preexisting=True)
          elif notification.type == EventID.NotificationModified:
              self.ask_for_notification_details(notification)
          else:
 -            self.device.server.emit_dismiss_notification(notification.id)
 +            if notification.type == EventID.NotificationRemoved:  # MotiBeam
++                self.sync_seen.discard(notification.id)
++                self.sync_waiting.discard(notification.id)
++                self.replay_q = collections.deque(
++                    r for r in self.replay_q if r[1] != notification.id
++                )
 +                self.device.server.emit_dismiss_notification(
 +                    (self.id + notification.id) % UINT_MAX
 +                )
  
-     def ask_for_notification_details(self, notification: Notification) -> None:
+-    def ask_for_notification_details(self, notification: Notification) -> None:
++    def ask_for_notification_details(
++        self, notification: Notification, preexisting: bool = False
++    ) -> None:
          msg = GetNotificationAttributes(
-@@ -55,20 +66,81 @@ class DeviceCommunicator:
+             id=notification.id,
              get_positive_action=notification.has_positive_action(),
              get_negative_action=notification.has_negative_action(),
          )
-+        self.ns_meta[notification.id] = (notification.category, time.time())
+-        assert self.device.control_point
+-        self.device.control_point.WriteValue(msg.to_list(), {})
++        self.ns_meta[notification.id] = (
++            notification.category, time.time(), preexisting
++        )
 +        if len(self.ns_meta) > 500:
 +            for k in list(self.ns_meta)[:-500]:
 +                del self.ns_meta[k]
-+        self.ds_expected_attrs[notification.id] = (
-+            4
-+            + (1 if notification.has_positive_action() else 0)
-+            + (1 if notification.has_negative_action() else 0)
-+        )
-         assert self.device.control_point
-         self.device.control_point.WriteValue(msg.to_list(), {})
- 
++        if preexisting:
++            # Replay: only what is needed to match across reconnects.
++            msg = GetNotificationAttributes(
++                id=notification.id, get_positive_action=False,
++                get_negative_action=False, title_max=64, message_max=8,
++            )
++            self.ds_expected_attrs[notification.id] = 4
++            self.replay_q.append(("notif", notification.id, msg.to_list(), 0))
++        else:
++            self.ds_expected_attrs[notification.id] = (
++                4
++                + (1 if notification.has_positive_action() else 0)
++                + (1 if notification.has_negative_action() else 0)
++            )
++            self.fresh_q.append(("notif", notification.id, msg.to_list(), 0))
++        self._pump()
++
++    REQ_TIMEOUT_S = 4.0
++
++    def _pump(self) -> None:
++        if self.in_flight is not None or self.device.communicator not in (self, None):
++            return
++        q = self.fresh_q if self.fresh_q else self.replay_q
++        if not q:
++            return
++        kind, key, msg, attempts = q.popleft()
++        self.in_flight = (kind, key, msg, time.monotonic(), attempts)
++        self.req_stats["sent"] += 1
++        try:
++            assert self.device.control_point
++            self.device.control_point.WriteValue(
++                msg, {}, callback=lambda call, k=key: self._written(call, k)
++            )
++        except Exception as e:  # proxy gone: device disconnected
++            logging.getLogger(__name__).warning(f"Control Point write failed: {e}")
++            self._request_failed(key)
++
++    def _written(self, call, key) -> None:
++        try:
++            call()
++        except Exception as e:
++            logging.getLogger(__name__).warning(f"Control Point write error: {e}")
++            if self.in_flight is not None and self.in_flight[1] == key:
++                self._request_failed(key)
++
++    def _request_failed(self, key) -> None:
++        if self.in_flight is None or self.in_flight[1] != key:
++            return
++        kind, key, msg, _, attempts = self.in_flight
++        self.in_flight = None
++        if attempts < 1:
++            self.req_stats["retried"] += 1
++            q = self.fresh_q if kind == "app" or key not in self.sync_waiting else self.replay_q
++            q.appendleft((kind, key, msg, attempts + 1))
++        else:
++            self.req_stats["failed"] += 1
++            if kind == "app":
++                # give up on the name; release waiting notifications
++                self.awaiting_app_names.discard(key)
++                self.known_app_names.setdefault(key, "")
++                self.process_queue()
++        GLib.idle_add(lambda: (self._pump(), False)[1])
++
++    def _request_done(self, kind, key) -> None:
++        if self.in_flight is not None and self.in_flight[0] == kind and self.in_flight[1] == key:
++            self.in_flight = None
++            self._pump()
++
++    def _req_watchdog(self) -> bool:
++        if self.device.communicator is not self:
++            return False  # superseded or unsubscribed: stop this timer
++        if self.in_flight is not None and time.monotonic() - self.in_flight[3] > self.REQ_TIMEOUT_S:
++            self._request_failed(self.in_flight[1])
++        return True
++
 +    def _ds_reply_length(self, b: bytes) -> int:
 +        """Length of the first complete DataSource reply in b, or 0 if incomplete."""
 +        if len(b) < 1:
@@ -348,10 +495,10 @@ index 3e99676..8cbaf49 100644
 +            size = struct.unpack("<H", b[i + 1 : i + 3])[0]
 +            return i + 3 + size if i + 3 + size <= len(b) else 0
 +        return -1  # unknown command id: resynchronise
-+
+ 
      def on_ds_change(
          self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
-     ) -> None:
+@@ -64,11 +218,35 @@ class DeviceCommunicator:
          if interface != "org.bluez.GattCharacteristic1" or "Value" not in changes:
              return
  
@@ -380,8 +527,11 @@ index 3e99676..8cbaf49 100644
 +                    attrs = ev.as_notification_attributes()
 +                    self.ds_expected_attrs.pop(attrs.id, None)
 +                    self.on_notification_attributes(attrs)
++                    self._request_done("notif", attrs.id)
 +                elif ev.type == CommandID.GetAppAttributes:
-+                    self.on_app_attributes(ev.as_app_attributes())
++                    app = ev.as_app_attributes()
++                    self.on_app_attributes(app)
++                    self._request_done("app", app.app_id)
 +            except Exception:
 +                import logging
 +
@@ -389,16 +539,69 @@ index 3e99676..8cbaf49 100644
  
      def on_notification_attributes(self, attrs: NotificationAttributes) -> None:
          assert self.device.name
-@@ -83,6 +155,9 @@ class DeviceCommunicator:
+@@ -83,8 +261,13 @@ class DeviceCommunicator:
                  body=attrs.message,
                  positive_action=attrs.positive_action,
                  negative_action=attrs.negative_action,
 +                date=attrs.date,
-+                category=self.ns_meta.get(attrs.id, (-1, 0.0))[0],
-+                ns_received=self.ns_meta.get(attrs.id, (-1, 0.0))[1],
++                category=self.ns_meta.get(attrs.id, (-1, 0.0, False))[0],
++                ns_received=self.ns_meta.get(attrs.id, (-1, 0.0, False))[1],
++                preexisting=self.ns_meta.get(attrs.id, (-1, 0.0, False))[2],
              )
          )
++        self.sync_waiting.discard(attrs.id)
          self.process_queue()
+ 
+     def on_app_attributes(self, attrs: AppAttributes) -> None:
+@@ -99,8 +282,8 @@ class DeviceCommunicator:
+     def ask_for_app_name(self, app_id: str) -> None:
+         self.awaiting_app_names.add(app_id)
+         msg = GetAppAttributes(app_id=app_id)
+-        assert self.device.control_point
+-        self.device.control_point.WriteValue(msg.to_list(), {})
++        self.fresh_q.appendleft(("app", app_id, msg.to_list(), 0))
++        self._pump()
+ 
+     def process_queue(self) -> None:
+         unprocessed = []
+@@ -117,6 +300,37 @@ class DeviceCommunicator:
+                 unprocessed.append(data)
+         self.notification_queue = unprocessed
+ 
++    SYNC_QUIET_S = 3.0  # replay is a burst; this much silence ends it
++    SYNC_TIMEOUT_S = 45.0
++
++    def _sync_tick(self) -> bool:
++        if self.sync_done or self.device.communicator is not self:
++            return False
++        now = time.monotonic()
++        if now - self.sync_last < self.SYNC_QUIET_S:
++            return True
++        settled = (not self.sync_waiting and not self.replay_q
++                   and not self.notification_queue)
++        limit = self.SYNC_TIMEOUT_S + 1.0 * len(self.sync_seen)
++        if not settled and now - self.sync_t0 < limit:
++            return True
++        self.sync_done = True
++        self.device.server.emit_sync_state(
++            {
++                "state": "complete",
++                "device_handle": self.device.path,
++                "session": self.id,
++                "complete": settled,
++                "replayed": len(self.sync_seen),
++                "missing_details": len(self.sync_waiting),
++                "duration_s": round(self.sync_last - self.sync_t0, 2),
++                "fetch_s": round(now - self.sync_t0, 2),
++                "requests": dict(self.req_stats),
++                "ids": sorted((self.id + u) % UINT_MAX for u in self.sync_seen),
++            }
++        )
++        return False
++
+     def ask_for_action(self, notification_id: int, is_positive: bool) -> None:
+         id = (notification_id - self.id) % UINT_MAX
+         msg = PerformNotificationAction(notification_id=id, is_positive=is_positive)
 diff --git a/ancs4linux/observer/scanner.py b/ancs4linux/observer/scanner.py
 index 29ca4c1..49e6f08 100644
 --- a/ancs4linux/observer/scanner.py
@@ -414,3 +617,15 @@ index 29ca4c1..49e6f08 100644
              if "Alias" in changes:
                  self.devices[device].set_name(changes["Alias"].unpack())
              return
+diff --git a/ancs4linux/observer/server.py b/ancs4linux/observer/server.py
+index e5388dd..b8a0607 100644
+--- a/ancs4linux/observer/server.py
++++ b/ancs4linux/observer/server.py
+@@ -24,3 +24,7 @@ class ObserverServer(ObserverAPI):
+     @dbus_signal
+     def DismissNotification(self, id: UInt32) -> None:
+         pass
++
++    @dbus_signal
++    def SyncState(self, json: Str) -> None:  # MotiBeam
++        pass

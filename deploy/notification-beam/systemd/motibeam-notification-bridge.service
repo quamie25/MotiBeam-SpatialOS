@@ -1,6 +1,8 @@
 [Unit]
 Description=MotiBeam Notification Bridge (ancs4linux -> wall-card spool)
-After=dbus.service ancs4linux-observer.service
+After=dbus.service bluetooth.service
+# Up before the observer so the reconnect replay (SyncState) is never missed.
+Before=ancs4linux-observer.service
 Wants=ancs4linux-observer.service
 StartLimitIntervalSec=0
 

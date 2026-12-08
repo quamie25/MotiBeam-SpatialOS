@@ -7,6 +7,7 @@ PreExisting filtering, resubscribe on reconnect). It publishes on the SYSTEM
 bus:
     ancs4linux.Observer.ShowNotification(json: s)
     ancs4linux.Observer.DismissNotification(id: u)
+    ancs4linux.Observer.SyncState(json: s)      (MotiBeam patch)
 
 This bridge is the only piece MotiBeam owns on the ingestion side. It:
   * applies the existing Notification Beam config
@@ -17,7 +18,10 @@ This bridge is the only piece MotiBeam owns on the ingestion side. It:
     (/tmp/motibeam_notifications/queue.json, unchanged format + extra keys),
   * records removals in dismissed.json so the renderer can take a card down
     when the phone clears it (call answered/declined, message read),
-  * writes status.json (observer present? last event?) for diagnostics.
+  * writes status.json (observer present? last event?) for diagnostics,
+  * keeps the persistent dashboard's pending store (PendingStore): what is
+    still in the iPhone's Notification Centre, resynced from the PreExisting
+    replay after every reconnect, plus a link/sync state the wall can trust.
 
 It never touches Bluetooth and never touches the render loop. Either side
 can restart independently.
@@ -57,6 +61,16 @@ SEEN_FILE = os.path.join(STATE_DIR, "bridge_seen.json")
 # body text. Persistent (survives reboot) so pilot runs can be reviewed.
 METRICS_FILE = os.path.join(STATE_DIR, "delivery_metrics.jsonl")
 METRICS_MAX_BYTES = 5 * 1024 * 1024
+# Persistent dashboard state. Metadata only (kind, app, time, and the sender
+# name only when the participant has opted into "names"). Never message text.
+DASH_FILE = os.path.join(STATE_DIR, "dashboard_state.json")
+DASH_MAX_ITEMS = 200
+# Messaging apps (ANCS category 4 "Social" also counts as a message).
+MESSAGE_APPS = (
+    "com.apple.mobilesms", "net.whatsapp.whatsapp", "com.facebook.messenger",
+    "org.whispersystems.signal", "ph.telegra.telegraph",
+)
+ANCS_SOCIAL = 4
 
 ANCS_NS_UUID = "9fbf120d-6301-42d9-8c58-25e699a21dbd"
 # ANCS CategoryID -> wall category
@@ -77,6 +91,13 @@ DEFAULT_CONFIG = {
     "privacy_mode": "full",
     "max_preview_chars": 120,
     "card_seconds": 12,
+    # Persistent dashboard (V0.2). Off until validated on the real phone.
+    "dashboard_enabled": False,
+    # "count" = counts only (default until the participant opts in),
+    # "names" = counts + sender names + times. Never message text.
+    "dashboard_privacy": "count",
+    "dashboard_show_other_apps": False,
+    "dashboard_recent_minutes": 30,
 }
 
 CALL_APPS = ("com.apple.mobilephone", "com.apple.facetime", "com.apple.incomingcallui")
@@ -98,8 +119,19 @@ def log(*a):
 
 
 # ------------------------------------------------------------------ files
+def _private_dir(d):
+    """Create d owner-only (0700); tighten it if it already exists."""
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        if os.stat(d).st_mode & 0o077:
+            os.chmod(d, 0o700)
+    except OSError:
+        pass
+
+
 def _atomic_write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # mkstemp creates the temp file 0600 and os.replace keeps that mode.
+    _private_dir(os.path.dirname(path))
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
@@ -220,7 +252,7 @@ def metric(event, **fields):
     rec = {"t": round(time.time(), 3), "event": event}
     rec.update({k: v for k, v in fields.items() if v is not None})
     try:
-        os.makedirs(STATE_DIR, exist_ok=True)
+        _private_dir(STATE_DIR)
         if os.path.exists(METRICS_FILE) and os.path.getsize(METRICS_FILE) > METRICS_MAX_BYTES:
             os.replace(METRICS_FILE, METRICS_FILE + ".1")
         with open(METRICS_FILE, "a") as f:
@@ -243,9 +275,163 @@ def device_tag(path):
     return hashlib.sha1(str(path).encode()).hexdigest()[:8]
 
 
+def pending_key(device, app_id, title, date):
+    """Identity of a notification across reconnects. iOS renumbers UIDs on
+    every connection and the replay fetches only a short title and no body,
+    so match on app + title prefix + the phone timestamp (second resolution)."""
+    t = (title or "")[:20].rstrip("…. ")
+    raw = "%s|%s|%s|%s" % (device, app_id, t, date or "")
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+
 def content_key(device, app_id, title, body):
     raw = "%s|%s|%s|%s" % (device, app_id, title, body)
     return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+
+# ------------------------------------------------------------------ dashboard
+def pending_kind(category, ancs_cat, app_id):
+    """Dashboard bucket, or None if it never belongs on the dashboard.
+    Missed calls and voicemail come only from iOS's own classification
+    (ANCS 2 / 3): a declined call is never inferred to be missed."""
+    if category in ("missed_call", "voicemail"):
+        return category
+    if category in ("call", "active_call"):
+        return None
+    if ancs_cat == ANCS_SOCIAL or (app_id or "").lower() in MESSAGE_APPS:
+        return "message"
+    return "other"
+
+
+class PendingStore:
+    """What is still pending on the iPhone, as far as we can confirm.
+
+    ANCS has no read/unread state. An item is pending while it exists in the
+    iPhone's Notification Centre: added by NotificationAdded, removed by
+    NotificationRemoved. Observer ids change on every subscribe, so after a
+    reconnect the PreExisting replay is matched back to stored items by
+    content hash. Items not replayed are pruned only when the observer
+    reports the replay complete; otherwise they are kept and the link state
+    says "uncertain", so the wall never claims "All caught up" on a guess.
+    """
+
+    LINK_STATES = ("unknown", "disconnected", "reconnecting", "syncing",
+                   "synced", "uncertain")
+
+    def __init__(self, path=None):
+        self.path = path or DASH_FILE
+        self.items = []
+        self.syncing = False
+        self.sync_t0 = None
+        self.link = {"state": "unknown", "since": time.time(),
+                     "last_sync": None, "last_sync_complete": None}
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+            self.items = [i for i in data.get("items", []) if isinstance(i, dict)]
+            self.link["last_sync"] = data.get("link", {}).get("last_sync")
+        except Exception:
+            pass
+
+    # ---- link state
+    def set_link(self, state, now=None):
+        if state not in self.LINK_STATES or self.link["state"] == state:
+            return False
+        self.link["state"] = state
+        self.link["since"] = now or time.time()
+        if state in ("disconnected", "reconnecting"):
+            self.syncing = False
+        return True
+
+    # ---- items
+    def _find_id(self, nid):
+        for it in self.items:
+            if nid in it.get("ids", []):
+                return it
+        return None
+
+    def add(self, nid, key, kind, app, sender, t, preexisting=False):
+        """Returns "known", "matched" or "added"."""
+        if self._find_id(nid):
+            return "known"  # iOS Modified re-send of the same notification
+        if preexisting and self.syncing:
+            for it in self.items:
+                if not it.get("confirmed") and it.get("key") == key:
+                    it["ids"] = [nid]
+                    it["confirmed"] = True
+                    if sender and not it.get("sender"):
+                        it["sender"] = sender
+                    return "matched"
+        self.items.append({
+            "key": key, "ids": [nid], "kind": kind, "app": app,
+            "sender": sender, "t": t, "confirmed": True,
+            "preexisting": bool(preexisting),
+        })
+        if len(self.items) > DASH_MAX_ITEMS:
+            self.items = self.items[-DASH_MAX_ITEMS:]
+        return "added"
+
+    def remove_id(self, nid):
+        it = self._find_id(nid)
+        if it is None:
+            return None
+        self.items.remove(it)
+        return it
+
+    # ---- reconnect replay
+    def sync_started(self, now=None):
+        now = now or time.time()
+        self.syncing = True
+        self.sync_t0 = now
+        for it in self.items:
+            it["ids"] = []          # previous session's ids are meaningless now
+            it["confirmed"] = False
+        self.set_link("syncing", now)
+
+    def sync_complete(self, complete, now=None):
+        now = now or time.time()
+        self.syncing = False
+        stale = [it for it in self.items if not it.get("confirmed")]
+        if complete:
+            self.items = [it for it in self.items if it.get("confirmed")]
+            self.link["last_sync"] = now
+            self.set_link("synced", now)
+        else:
+            self.set_link("uncertain", now)
+        self.link["last_sync_complete"] = bool(complete)
+        return {"pruned": len(stale) if complete else 0,
+                "unconfirmed_kept": 0 if complete else len(stale),
+                "pending": len(self.items)}
+
+    def counts(self):
+        c = {"missed_call": 0, "voicemail": 0, "message": 0, "other": 0}
+        for it in self.items:
+            c[it.get("kind", "other")] = c.get(it.get("kind", "other"), 0) + 1
+        return c
+
+    def save(self, cfg, now=None):
+        now = now or time.time()
+        names = cfg.get("dashboard_privacy", "count") == "names"
+        items = []
+        for it in self.items:
+            o = dict(it)
+            if not names:
+                o["sender"] = None   # counts-only: never keep names on disk
+                it["sender"] = None
+            items.append(o)
+        data = {
+            "v": 1,
+            "updated": now,
+            "enabled": bool(cfg.get("dashboard_enabled", False)),
+            "privacy": "names" if names else "count",
+            "show_other": bool(cfg.get("dashboard_show_other_apps", False)),
+            "recent_minutes": int(cfg.get("dashboard_recent_minutes", 30)),
+            "link": dict(self.link),
+            "counts": self.counts(),
+            "items": items,
+        }
+        _atomic_write_json(self.path, data)
+        return data
 
 
 # ------------------------------------------------------------------ bridge
@@ -255,6 +441,7 @@ class Bridge:
         self.shown_ids = {}  # observer id -> content key currently on spool
         self.shown_meta = {}  # observer id -> (category, shown_at) for removal timing
         self.bt_down_at = {}  # device tag -> time link went down (reconnect timing)
+        self.store = PendingStore()
         self.status = {
             "observer_present": False,
             "started": time.time(),
@@ -264,6 +451,20 @@ class Bridge:
             "filtered": 0,
             "dismissed": 0,
         }
+
+    def write_dashboard(self, cfg=None):
+        try:
+            self.store.save(cfg or load_config())
+        except Exception as e:
+            log("dashboard save failed:", e)
+        self.status["link_state"] = self.store.link["state"]
+        self.status["pending"] = self.store.counts()
+
+    def link(self, state):
+        if self.store.set_link(state):
+            metric("link_state", state=state)
+            log("link state ->", state)
+            self.write_dashboard()
 
     def write_status(self):
         self.status["updated"] = time.time()
@@ -284,6 +485,32 @@ class Bridge:
         except Exception as e:
             log("show handler error:", type(e).__name__, e)
         self.write_status()
+
+    def on_sync(self, payload):
+        try:
+            self.handle_sync(json.loads(str(payload)))
+        except Exception as e:
+            log("sync handler error:", type(e).__name__, e)
+        self.write_status()
+
+    def handle_sync(self, d, now=None):
+        now = now or time.time()
+        state = d.get("state")
+        if state == "started":
+            self.store.sync_started(now)
+            metric("sync_started", device=device_tag(d.get("device_handle", "")))
+            log("replay sync started")
+        elif state == "complete":
+            complete = bool(d.get("complete"))
+            r = self.store.sync_complete(complete, now)
+            metric("sync_complete", complete=complete,
+                   replayed=d.get("replayed"), missing_details=d.get("missing_details"),
+                   replay_s=d.get("duration_s"), fetch_s=d.get("fetch_s"),
+                   requests=d.get("requests"),
+                   took_s=round(now - (self.store.sync_t0 or now), 1), **r)
+            log("replay sync complete=%s replayed=%s pruned=%s pending=%s" % (
+                complete, d.get("replayed"), r["pruned"], r["pending"]))
+        self.write_dashboard()
 
     def on_dismiss(self, nid):
         try:
@@ -314,12 +541,27 @@ class Bridge:
 
         sent = ancs_date_epoch(str(d.get("date") or ""))
         ns_rx = float(d.get("ns_received") or 0) or None
+        preexisting = bool(d.get("preexisting"))
         m = dict(id=nid, app=app, category=category, ancs_category=ancs_cat,
                  title_chars=len(title), body_chars=len(body),
                  latency_s=round(now - sent, 1) if sent else None,
                  pi_pipeline_ms=int((now - ns_rx) * 1000) if ns_rx else None)
 
         key = content_key(device, app_id, title, body)
+        cfg = load_config()
+        kind = pending_kind(category, ancs_cat, app_id)
+        if kind and cfg.get("enabled", True) and not app_filtered(cfg, app, app_id):
+            sender = title if cfg.get("dashboard_privacy") == "names" else None
+            pkey = pending_key(device, app_id, title, d.get("date")) if d.get("date") else key
+            res = self.store.add(nid, pkey, kind, app, sender, sent or now, preexisting)
+            if res != "known":
+                self.write_dashboard(cfg)
+        if preexisting:
+            # Reconnect replay: already on the phone before this subscribe.
+            # It feeds the dashboard only, never a transient card.
+            metric("replayed", id=nid, app=app, category=category,
+                   ancs_category=ancs_cat, pending_kind=kind)
+            return None
         # A ringing call is always new: the same caller ringing again within
         # the dedupe window must still reach the wall (seen live 2026-12-07:
         # second test call dropped as duplicate). Only the per-id check applies.
@@ -333,7 +575,6 @@ class Bridge:
             metric("duplicate", **m)
             return None
 
-        cfg = load_config()
         reason = None
         if not cfg.get("enabled", True):
             reason = "disabled"
@@ -390,6 +631,11 @@ class Bridge:
     def handle_dismiss(self, nid, now=None):
         now = now or time.time()
         self.status["last_event"] = now
+        it = self.store.remove_id(nid)
+        if it is not None:
+            metric("pending_cleared", kind=it.get("kind"),
+                   pending_s=round(now - float(it.get("t") or now), 1))
+            self.write_dashboard()
         if nid not in self.shown_ids:
             metric("removed_unshown", id=nid)  # pre-existing / filtered
             return False
@@ -410,6 +656,8 @@ class Bridge:
         present = bool(new)
         self.status["observer_present"] = present
         log("ancs4linux observer", "UP" if present else "DOWN")
+        if not present:
+            self.link("disconnected")
         metric("observer_up" if present else "observer_down")
         self.write_status()
 
@@ -426,6 +674,8 @@ class Bridge:
                 if bool(changed["Connected"]):
                     down = self.bt_down_at.pop(tag, None)
                     self.status["phone_connected"] = True
+                    if self.store.link["state"] in ("disconnected", "unknown"):
+                        self.link("reconnecting")
                     metric("bt_connected", device=tag,
                            down_for_s=round(now - down, 1) if down else None)
                     log("phone link UP dev=%s" % tag)
@@ -433,6 +683,7 @@ class Bridge:
                     self.bt_down_at[tag] = now
                     self.status["phone_connected"] = False
                     self.status["ancs_subscribed"] = False
+                    self.link("disconnected")
                     metric("bt_disconnected", device=tag)
                     log("phone link DOWN dev=%s" % tag)
             elif iface == "org.bluez.Device1" and "ServicesResolved" in changed:
@@ -442,6 +693,9 @@ class Bridge:
                 self.status["att_up"] = up
                 if not up:
                     self.status["ancs_subscribed"] = False
+                    self.link("disconnected")
+                elif self.store.link["state"] in ("disconnected", "unknown"):
+                    self.link("reconnecting")
                 metric("att_up" if up else "att_down", device=tag)
                 log("ATT/GATT link %s dev=%s" % ("UP" if up else "DOWN", tag))
             elif iface == "org.bluez.GattCharacteristic1" and "Notifying" in changed:
@@ -464,6 +718,43 @@ class Bridge:
             log("bluez watch error:", e)
 
 
+def bluez_snapshot(bus):
+    """(phone connected, ANCS subscribed) straight from BlueZ."""
+    objs = dbus.Interface(bus.get_object("org.bluez", "/"),
+                          "org.freedesktop.DBus.ObjectManager").GetManagedObjects()
+    connected = any(
+        bool(i["org.bluez.Device1"].get("Connected"))
+        and bool(i["org.bluez.Device1"].get("Paired"))
+        and bool(i["org.bluez.Device1"].get("ServicesResolved"))
+        for i in objs.values() if "org.bluez.Device1" in i)
+    subscribed = any(
+        str(i["org.bluez.GattCharacteristic1"].get("UUID", "")).lower() == ANCS_NS_UUID
+        and bool(i["org.bluez.GattCharacteristic1"].get("Notifying"))
+        for i in objs.values() if "org.bluez.GattCharacteristic1" in i)
+    return connected, subscribed
+
+
+def periodic_check(bridge, bus):
+    """Every 10 s: reconcile with BlueZ in case a signal was missed. Also
+    fixes phone_connected for a device that first appears already connected."""
+    try:
+        connected, subscribed = bluez_snapshot(bus)
+        bridge.status["phone_connected"] = connected
+        bridge.status["ancs_subscribed"] = subscribed
+        st = bridge.store.link
+        if not (connected and subscribed):
+            if st["state"] in ("synced", "syncing", "uncertain", "unknown"):
+                bridge.link("disconnected")
+        elif st["state"] in ("disconnected", "reconnecting", "unknown") \
+                and time.time() - st["since"] > 60:
+            # Subscribed but no replay seen (e.g. bridge restarted mid-session).
+            bridge.link("uncertain")
+        bridge.write_status()
+    except Exception as e:
+        log("periodic check failed:", e)
+    return True
+
+
 def main():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()
@@ -475,6 +766,8 @@ def main():
     bus.add_signal_receiver(bridge.on_show, signal_name="ShowNotification",
                             dbus_interface=OBSERVER_IFACE)
     bus.add_signal_receiver(bridge.on_dismiss, signal_name="DismissNotification",
+                            dbus_interface=OBSERVER_IFACE)
+    bus.add_signal_receiver(bridge.on_sync, signal_name="SyncState",
                             dbus_interface=OBSERVER_IFACE)
     bus.add_signal_receiver(bridge.on_owner_changed, signal_name="NameOwnerChanged",
                             dbus_interface="org.freedesktop.DBus",
@@ -499,6 +792,10 @@ def main():
             for i in objs.values() if "org.bluez.GattCharacteristic1" in i)
     except Exception as e:
         log("bluez snapshot failed:", e)
+    # Restarted while the phone stays subscribed: no replay will come until
+    # the next reconnect, so pending state is unconfirmed until then.
+    bridge.link("uncertain" if bridge.status.get("ancs_subscribed") else "disconnected")
+    GLib.timeout_add_seconds(10, periodic_check, bridge, bus)
     metric("bridge_start", observer_present=bridge.status["observer_present"],
            phone_connected=bridge.status.get("phone_connected"),
            ancs_subscribed=bridge.status.get("ancs_subscribed"))

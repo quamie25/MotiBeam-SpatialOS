@@ -34,19 +34,24 @@ class Char:
         self.PropertiesChanged = Sig()
         self.written = []
 
-    def WriteValue(self, v, _opts):
+    def WriteValue(self, v, _opts, callback=None):
         self.written.append(bytes(v))
+        if callback is not None:
+            callback(lambda: None)   # async write acknowledged
 
 
 class Server:
     def __init__(self):
-        self.shown, self.dismissed = [], []
+        self.shown, self.dismissed, self.sync = [], [], []
 
     def emit_show_notification(self, d):
         self.shown.append(d)
 
     def emit_dismiss_notification(self, i):
         self.dismissed.append(i)
+
+    def emit_sync_state(self, d):
+        self.sync.append(d)
 
 
 class Dev:
@@ -57,6 +62,7 @@ class Dev:
         self.notification_source = Char()
         self.data_source = Char()
         self.control_point = Char()
+        self.communicator = None
 
 
 def attr(aid, s):
@@ -135,9 +141,54 @@ class ReassemblyTests(unittest.TestCase):
         self.feed_ns(ns_event(16))
         self.assertEqual(self.dev.control_point.written[-1][-1], 5)
 
-    def test_preexisting_is_ignored(self):
-        self.feed_ns(ns_event(12, flags=0x04))
-        self.assertEqual(self.dev.control_point.written, [])
+    def test_preexisting_is_forwarded_and_flagged(self):
+        # MotiBeam: the reconnect replay is needed to resync pending state.
+        self.feed_ns(ns_event(12, flags=0x04, cat=2))
+        self.feed_ds(notif_reply(12, "com.apple.MobileSMS", "Old", "still there"))
+        n = self.dev.server.shown[-1]
+        self.assertTrue(n.preexisting)
+        self.assertEqual(n.category, 2)
+        self.assertIn('"preexisting": true', n.json())
+
+    def test_fresh_is_not_flagged_preexisting(self):
+        self.feed_ns(ns_event(18))
+        self.feed_ds(notif_reply(18, "com.apple.MobileSMS", "New", "x"))
+        self.assertFalse(self.dev.server.shown[-1].preexisting)
+
+    def _settle(self):
+        self.dev.communicator = self.c
+        self.c.sync_last -= 10  # pretend the quiet period has passed
+        return self.c._sync_tick()
+
+    def test_sync_complete_after_details(self):
+        self.feed_ns(ns_event(30, flags=0x04))
+        self.feed_ns(ns_event(31, flags=0x04))
+        self.feed_ds(notif_reply(30, "com.apple.MobileSMS", "A", "a"))
+        self.assertTrue(self._settle())  # 31 still waiting: keep ticking
+        self.assertEqual(self.dev.server.sync, [])
+        self.feed_ds(notif_reply(31, "com.apple.MobileSMS", "B", "b"))
+        self.assertFalse(self._settle())
+        st = self.dev.server.sync[-1]
+        self.assertEqual((st["state"], st["complete"], st["replayed"]), ("complete", True, 2))
+        self.assertEqual(sorted(st["ids"]), sorted(n.id for n in self.dev.server.shown))
+
+    def test_sync_timeout_reports_incomplete(self):
+        self.feed_ns(ns_event(32, flags=0x04))
+        self.c.sync_t0 -= 100
+        self.assertFalse(self._settle())
+        st = self.dev.server.sync[-1]
+        self.assertEqual((st["complete"], st["missing_details"]), (False, 1))
+
+    def test_sync_with_empty_replay(self):
+        self.assertFalse(self._settle())
+        st = self.dev.server.sync[-1]
+        self.assertEqual((st["complete"], st["replayed"]), (True, 0))
+
+    def test_removed_during_replay_not_counted(self):
+        self.feed_ns(ns_event(33, flags=0x04))
+        self.feed_ns(ns_event(33, event=2))
+        self.assertFalse(self._settle())
+        self.assertEqual(self.dev.server.sync[-1]["replayed"], 0)
 
     def test_removed_emits_dismiss(self):
         self.feed_ns(ns_event(13))
@@ -150,6 +201,38 @@ class ReassemblyTests(unittest.TestCase):
     def test_preexisting_added_is_not_a_removal(self):
         self.feed_ns(ns_event(17, flags=0x04))
         self.assertEqual(self.dev.server.dismissed, [])
+
+    def test_one_request_in_flight_fresh_first(self):
+        # MotiBeam: never flood the Control Point (seen live: burst -> ATT 0x0E, link drop)
+        for uid in (40, 41, 42):
+            self.feed_ns(ns_event(uid, flags=0x04))
+        self.assertEqual(len(self.dev.control_point.written), 1)
+        self.feed_ns(ns_event(43))                     # fresh arrives mid-replay
+        self.feed_ds(notif_reply(40, "com.apple.MobileSMS", "A", "a"))
+        nxt = self.dev.control_point.written[-1]
+        self.assertEqual(struct.unpack("<I", nxt[1:5])[0], 43)   # fresh jumped the queue
+
+    def test_replay_request_is_short(self):
+        self.feed_ns(ns_event(44, flags=0x04))
+        w = self.dev.control_point.written[-1]
+        title_max, msg_max = struct.unpack("<H", w[7:9])[0], struct.unpack("<H", w[10:12])[0]
+        self.assertEqual((title_max, msg_max), (64, 8))
+
+    def test_timeout_retries_then_gives_up(self):
+        self.dev.communicator = self.c
+        self.feed_ns(ns_event(45, flags=0x04))
+        for _ in range(2):
+            kind, key, msg, t, att = self.c.in_flight
+            self.c.in_flight = (kind, key, msg, t - 10, att)
+            self.c._req_watchdog()
+            if self.c.in_flight is None:
+                self.c._pump()
+        self.assertIsNone(self.c.in_flight)
+        self.assertEqual(self.c.req_stats["failed"], 1)
+        self.c.sync_last -= 10
+        self.c.sync_t0 -= 1000
+        self.c._sync_tick()
+        self.assertFalse(self.dev.server.sync[-1]["complete"])
 
     def test_garbage_resyncs(self):
         self.feed_ds(b"\x09\x01\x02")
