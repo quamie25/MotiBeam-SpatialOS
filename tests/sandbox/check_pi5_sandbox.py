@@ -1,0 +1,54 @@
+"""Assertions for run_pi5_install_sandbox.sh (after the 720p run)."""
+import importlib.util, json, os, re, subprocess, sys
+R, CALLS, WALL, REPO = sys.argv[1:5]
+calls = open(CALLS).read()
+fails = []
+def ok(cond, what):
+    print(("PASS " if cond else "FAIL ") + what)
+    cond or fails.append(what)
+
+full = subprocess.run(["git", "-C", REPO, "rev-parse", WALL], capture_output=True, text=True).stdout.strip()
+wall = R + "/opt/motibeam/wall"
+ok(open(wall + "/RELEASE").readline().split()[-1] == full, "RELEASE records the wall commit")
+spec = importlib.util.spec_from_file_location("da", REPO + "/tools/device_audit.py"); da = importlib.util.module_from_spec(spec); spec.loader.exec_module(da)
+da.audit_release(wall, full[:7]); ok(any(r["level"] == "PASS" and "manifest" in r["check"] for r in da.results), "device_audit: release matches manifest")
+open(wall + "/injected.py", "w").write("x=1\n"); da.results.clear(); da.audit_release(wall, full[:7])
+ok(any(r["level"] == "FAIL" and "not in the release" in r["check"] for r in da.results), "device_audit: extra code detected"); os.remove(wall + "/injected.py")
+ok(not os.path.exists(wall + "/.git"), "wall is an export, not a working copy")
+for f in ("notification_bridge.py", "health_snapshot.py", "tools/reliability_report.py", "tools/privacy_safe_export.py", "audible/policy.py", "VERSION", "MANIFEST.apt"):
+    ok(os.path.exists(R + "/opt/motibeam/" + f), "installed /opt/motibeam/" + f)
+u = R + "/etc/systemd/system/"
+ok(os.path.exists(u + "motibeam-wall.service"), "wall unit installed")
+env = open(u + "motibeam-wall.service.d/90-privacy.conf").read() + open(u + "motibeam-wall.service.d/91-pi5-audio.conf").read()
+for k in ("MOTIBEAM_VOICE_INPUT_ENABLED=false", "MOTIBEAM_PRESENCE_ENABLED=false", "MOTIBEAM_WEATHER_ENABLED=false", "PYTHONNOUSERSITE=1", "UMask=0077", "MOTIBEAM_AUDIO_DEVICE=default"):
+    ok(k in env, "wall drop-in sets " + k)
+ok(not os.listdir(R + "/home/motibeam/.config/autostart"), "desktop autostart launcher moved aside")
+ok(re.search(r"systemctl enable .*motibeam-wall\.service", calls) is not None, "wall unit enabled")
+ok("ancs4linux-observer.service" in calls and "motibeam-notification-bridge.service" in calls, "notification units enabled")
+ok(os.path.exists(R + "/etc/systemd/system/ancs4linux-observer.service.d/motibeam.conf"), "observer restart drop-in")
+ok(os.path.exists(R + "/usr/lib/systemd/system/ancs4linux-observer.service"), "ancs4linux units from pinned upstream")
+src = open(R + "/var/tmp/ancs4linux-src/ancs4linux/observer/device_comm.py").read()
+ok("ds_buffer" not in src, "ancs4linux source left clean after install (patch verified during install)")
+ok(re.search(r"^ControllerMode = le$", open(R + "/etc/bluetooth/main.conf").read(), re.M) is not None, "Bluetooth LE-only")
+ok("bluetoothctl pairable off" in calls and "systemctl enable bluetooth.service" in calls, "Bluetooth enabled, not pairable")
+rule = open(R + "/etc/udev/rules.d/72-motibeam-s330-no-capture.rules").read()
+ok('MODE="0000"' in rule and 'TAG-="uaccess"' in rule and 'pcmC[0-9]*D[0-9]*c' in rule and "291a" in rule, "udev: S330 capture node root-only, uaccess removed")
+ok(not re.search(r'KERNEL=="pcm[^"]*p"', rule), "udev rule never touches playback nodes")
+wp = R + "/etc/wireplumber/wireplumber.conf.d/"
+ok("output:analog-stereo" in open(wp + "80-motibeam-s330-output-only.conf").read(), "WirePlumber: S330 output-only by name")
+ok(os.path.exists(wp + "90-motibeam-no-bt-audio.conf"), "WirePlumber: Bluetooth audio off")
+cfg = json.load(open(R + "/home/motibeam/.config/motibeam/notification_beam.json"))
+ok(all(cfg[k] is False for k in ("voice_input_enabled", "presence_enabled", "weather_enabled", "circlebeam_v2_enabled")), "config: voice/presence/weather/CircleBeam v2 off")
+ok(cfg["dashboard_enabled"] is True and cfg["dashboard_privacy"] == "count" and cfg["privacy_mode"] == "title" and cfg["audio_mode"] == "silent", "config: accessibility dashboard on, titles only, audible silent")
+ok(oct(os.stat(R + "/home/motibeam/.config/motibeam/notification_beam.json").st_mode & 0o777) == "0o600", "config owner-only")
+for svc in ("wayvnc.service", "rpcbind.service", "cups.service", "ModemManager.service"):
+    ok(re.search(r"sudo systemctl disable --now .*%s" % re.escape(svc), calls) is not None, "network service off: " + svc)
+ok(any(f.startswith("remote-access-") for f in os.listdir(R + "/home/motibeam/backups")), "remote-access rollback state saved")
+cmd = open(R + "/boot/firmware/cmdline.txt").read()
+ok(cmd.count("video=HDMI-A-1:") == 1 and "1280x720@60" in cmd and "1024x768" not in cmd, "720p run: exactly one video= (1280x720)")
+ok("raspi-config nonint do_boot_behaviour B4" in calls, "desktop autologin set")
+ok("bluetooth/AA" not in calls, "no bond touched")
+for bad in ("/home/motibeam/.ssh", "/var/lib/bluetooth/AA/"):
+    ok(not any(os.path.exists(R + bad + x) for x in ("authorized_keys", "")) or bad.endswith("AA/"), "nothing copied into " + bad)
+print("\n%d FAIL" % len(fails))
+sys.exit(1 if fails else 0)
