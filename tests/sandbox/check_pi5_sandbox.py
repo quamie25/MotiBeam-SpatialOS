@@ -15,7 +15,7 @@ da.audit_release(wall, full[:7]); ok(any(r["level"] == "PASS" and "manifest" in 
 open(wall + "/injected.py", "w").write("x=1\n"); da.results.clear(); da.audit_release(wall, full[:7])
 ok(any(r["level"] == "FAIL" and "not in the release" in r["check"] for r in da.results), "device_audit: extra code detected"); os.remove(wall + "/injected.py")
 ok(not os.path.exists(wall + "/.git"), "wall is an export, not a working copy")
-for f in ("notification_bridge.py", "health_snapshot.py", "tools/reliability_report.py", "tools/privacy_safe_export.py", "audible/policy.py", "VERSION", "MANIFEST.apt"):
+for f in ("notification_bridge.py", "health_snapshot.py", "tools/reliability_report.py", "tools/privacy_safe_export.py", "wall/audible/policy.py", "wall/motibeam_audible.py", "VERSION", "MANIFEST.apt"):
     ok(os.path.exists(R + "/opt/motibeam/" + f), "installed /opt/motibeam/" + f)
 u = R + "/etc/systemd/system/"
 ok(os.path.exists(u + "motibeam-wall.service"), "wall unit installed")
@@ -58,5 +58,7 @@ ok(open(R + "/boot/firmware/config.txt").read().count("dtparam=rtc_bbat_vchg=300
 rec = json.load(open(R + "/var/lib/motibeam/install-record.json"))
 ok(rec["boot_id"] and rec["config_sha256"] and rec["wall"] == full and rec["beam_profile"] == "baseline" and rec["rtc_battery"] is True
    and all(rec["units_sha256"].values()), "install record: boot id, config and unit hashes, commits")
+ok(os.path.exists(u + "motibeam-audible.service") and "DevicePolicy=closed" in open(u + "motibeam-audible.service").read(), "audible unit installed, no device access")
+ok("systemctl enable motibeam-audible.service" in calls, "audible unit enabled (audio_mode stays silent)")
 print("\n%d FAIL" % len(fails))
 sys.exit(1 if fails else 0)
