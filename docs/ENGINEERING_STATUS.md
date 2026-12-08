@@ -459,6 +459,20 @@ interrupted by a spontaneous drop, synced at ~+236 s). Full report:
       python3 tools/reliability_report.py --since $(cat ~/.local/state/motibeam/eval24_start) \
           --out docs/RELIABILITY_2026-12-09_v021_24h.md
 
+**Baseline interruption, 12-08 13:57–13:59 (privacy containment, approved
+priority over the baseline).** The legacy Vosk voice listener in the wall
+program was stopped:
+- the USB microphone was deauthorized at 13:57:36;
+- `motibeam.service` (the wall only) was restarted 13:58:49–13:59:03.
+
+Bluetooth daemons, the bridge and the pairings were not touched (`NRestarts=0`).
+
+The window is annotated in `docs/test_annotations.json`. The 24 h report will
+show the pre-change (08:11:43–13:57:36) and post-change (13:59:03–end)
+periods separately, as well as the full window. The post-change period has
+lower CPU load because Vosk no longer runs. Details are in
+`docs/PRIVACY_VOICE_INPUT.md` on branch `privacy/voice-input-off`.
+
 Dashboard remains enabled on the pilot Pi for validation (code default
 `false`), privacy `count`.
 
