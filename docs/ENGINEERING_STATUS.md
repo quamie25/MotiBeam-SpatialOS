@@ -27,6 +27,7 @@ Last updated: 2026-12-08 10:45 CST.
 | 12-08 10:10 | Next-generation wall UI prototypes (Ambient, Accessibility, Spatial OS) on branch `ui-next`, not deployed; second ~30-min phone absence 08:38-09:08 | ui-next 9e72e7f |
 | 12-08 10:25 | Review response 2: UI refinements (Recent, offline banner, opt-in name/preview examples); live cards follow dashboard visibility (V0.2.2); HCI disconnect-reason logger prepared; device-isolation audit; disconnect timeline | ui-next 34ff68c, v0.2.2-proposed e38811c |
 | 12-08 10:45 | Bluetooth reliability investigation (read-only): Pi re-advertises within 5 s but at 1280 ms, not on Apple's interval list; ranked hypotheses and post-baseline test plan in `docs/BT_RELIABILITY_INVESTIGATION.md` | docs only |
+| 12-08 (branch `bt-reliability`) | Staged plan prepared, nothing installed: logger now also records the controller's effective advertising interval and on-time; ancs4linux patch for Apple QA1931 timing (20 ms for 30 s, then exact 760 ms); 152.5 ms shown not expressible over D-Bus (ms truncated to 0.625 ms slots), only via main.conf 244 slots; report adds failed attempts and absence buckets. Plan and rollback: `docs/BT_ADVERTISING_PLAN.md` | offline tests only (mocks, selftest) |
 
 Builds are recorded in the `bridge_start` metric (from `/opt/motibeam/VERSION`,
 written by install.sh), so every report can be split by build.

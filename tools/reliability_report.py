@@ -204,6 +204,47 @@ def main():
             dict(Counter(reason(r["t"]) for r in dl_del))))
     else:
         w("- Disconnect reasons: not captured (HCI link logger not running in this window).")
+    # Failed connection attempts: a connect that drops again within 15 s
+    # without ANCS ever subscribing (the phone tried and gave up).
+    failed, open_c = 0, None
+    for r in M:
+        e = r["event"]
+        if e == "bt_connected":
+            open_c = r["t"]
+        elif e == "ancs_subscribed":
+            open_c = None
+        elif e == "bt_disconnected" and open_c is not None:
+            failed += r["t"] - open_c <= 15
+            open_c = None
+    w("- Failed connection attempts (connected, dropped within 15 s, never subscribed): %d." % failed)
+    spont = [r.get("down_for_s") or 0 for r in conns
+             if not deliberate(r["t"] - (r.get("down_for_s") or 0))]
+    w("- Spontaneous absences: %d under 1 min, %d 1-10 min, %d over 10 min "
+      "(target: median under 1 min, none over 10 min)." % (
+          sum(1 for d in spont if d < 60), sum(1 for d in spont if 60 <= d <= 600),
+          sum(1 for d in spont if d > 600)))
+    # Effective controller advertising, from the HCI commands the kernel sent
+    # (tools/hci_link_logger.py): verifies the interval actually in use.
+    AV = [r for r in load(os.path.join(STATE, "hci_link.jsonl"), since - 3600, until)
+          if r.get("event") in ("adv_params", "adv_enable")]
+    if AV:
+        iv = Counter("%g-%g ms (%d-%d slots)" % (r["min_ms"], r["max_ms"], r["min_slots"], r["max_slots"])
+                     for r in AV if r["event"] == "adv_params" and r["t"] >= since)
+        on, t_on = 0.0, None
+        for r in AV:
+            if r["event"] != "adv_enable":
+                continue
+            if r["enabled"] and t_on is None:
+                t_on = max(r["t"], since)
+            elif not r["enabled"] and t_on is not None:
+                on += max(0.0, r["t"] - t_on)
+                t_on = None
+        if t_on is not None:
+            on += now - t_on
+        w("- Advertising intervals set on the controller: %s. Advertising on %.1f%% of the window." % (
+            dict(iv) or "none set in window", 100.0 * on / span))
+    else:
+        w("- Advertising parameters: not captured (HCI link logger not running in this window).")
     if windows:
         inwin = [x for x in windows if x[1] >= since and x[0] <= now]
         w("- Deliberate test windows in range: %s" % (

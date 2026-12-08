@@ -1,0 +1,186 @@
+diff --git a/ancs4linux/advertising/advertisement.py b/ancs4linux/advertising/advertisement.py
+index 905c4d1..952a5fe 100644
+--- a/ancs4linux/advertising/advertisement.py
++++ b/ancs4linux/advertising/advertisement.py
+@@ -12,6 +12,7 @@ from ancs4linux.common.dbus import (
+     Str,
+     SystemBus,
+     UInt16,
++    UInt32,
+     Variant,
+     dbus_interface,
+ )
+@@ -90,6 +91,52 @@ class AdvertisementData:
+         pass
+ 
+ 
++# MotiBeam (Apple QA1931): a reconnect advert at an exact interval. BlueZ
++# takes MinInterval/MaxInterval in whole milliseconds and converts with
++# ms / 0.625, truncating, so only intervals that are a whole number of ms AND a
++# whole number of 0.625 ms slots are reproduced exactly: of Apple's values,
++# 20 ms (32 slots), 760 ms (1216) and 1285 ms (2056). 152.5 ms cannot be
++# expressed here (152 -> 151.875 ms); see docs/BT_ADVERTISING_PLAN.md.
++EXACT_APPLE_MS = (20, 760, 1285)
++
++
++def exact_slots(ms: int) -> int:
++    if ms not in EXACT_APPLE_MS or (ms * 1000) % 625:
++        raise ValueError("advertising interval %r ms is not an exact Apple value" % ms)
++    return ms * 1000 // 625
++
++
++def _min_interval(self) -> UInt32:
++    return self.interval_ms
++
++
++def _max_interval(self) -> UInt32:
++    return self.interval_ms
++
++
++def _ignore(self, value: UInt32) -> None:
++    pass
++
++
++def _timed_init(self, interval_ms: int) -> None:
++    exact_slots(interval_ms)
++    self.interval_ms = interval_ms
++
++
++# dasbus exports only members declared on the decorated class itself, so the
++# timed advert is built from the same property objects plus the two intervals
++# (a plain subclass would lose Type/LocalName/SolicitUUIDs on the bus).
++TimedAdvertisementData = dbus_interface("org.bluez.LEAdvertisement1")(type(
++    "TimedAdvertisementData", (object,), {
++        **{k: v for k, v in AdvertisementData.__dict__.items()
++           if isinstance(v, property) or k == "Release"},
++        "__init__": _timed_init,
++        "__doc__": "Same advert as AdvertisementData, fixed interval (min == max).",
++        "MinInterval": property(_min_interval, _ignore),
++        "MaxInterval": property(_max_interval, _ignore),
++    }))
++
++
+ @dataclass
+ class HciState:
+     name: str
+diff --git a/ancs4linux/advertising/reconnect.py b/ancs4linux/advertising/reconnect.py
+index 6bb9846..a3019ce 100644
+--- a/ancs4linux/advertising/reconnect.py
++++ b/ancs4linux/advertising/reconnect.py
+@@ -1,9 +1,15 @@
+ import logging
++import os
++import time
+ from typing import Any, Callable, Set
+ 
+ from gi.repository import GLib  # type: ignore # missing
+ 
+-from ancs4linux.advertising.advertisement import AdvertisementData
++from ancs4linux.advertising.advertisement import (
++    AdvertisementData,
++    TimedAdvertisementData,
++    exact_slots,
++)
+ from ancs4linux.common.dbus import ObjPath, SystemBus, get_dbus_error_name
+ from ancs4linux.common.external_apis import BluezRootAPI
+ from ancs4linux.observer.ancs.constants import ANCS_SERVICE
+@@ -26,14 +32,47 @@ class ReconnectAdvertiser:
+     ADDRESS = ObjPath("/reconnect")
+     INTERVAL_SECONDS = 5
+ 
++    # MotiBeam (Apple QA1931): after the link drops, advertise at 20 ms for
++    # 30 s, then at an exact Apple interval. MOTIBEAM_ADV_MODE=default keeps
++    # the previous behaviour (one advert, kernel default interval, 1280 ms).
++    # MOTIBEAM_ADV_SLOW_MS: 760 or 1285 (exact), or 0 = no interval property,
++    # i.e. the kernel default, which bluetoothd's [LE] MinAdvertisementInterval
++    # / MaxAdvertisementInterval (0.625 ms slots, e.g. 244 = 152.5 ms) sets.
++    FAST_ADDRESS = ObjPath("/reconnect_fast")
++    SLOW_ADDRESS = ObjPath("/reconnect_slow")
++
+     def __init__(self) -> None:
+         self.active: Set[str] = set()
++        self.mode = os.environ.get("MOTIBEAM_ADV_MODE", "apple")
++        self.fast_ms = int(os.environ.get("MOTIBEAM_ADV_FAST_MS", "20"))
++        self.fast_s = float(os.environ.get("MOTIBEAM_ADV_FAST_S", "30"))
++        self.slow_ms = int(os.environ.get("MOTIBEAM_ADV_SLOW_MS", "760"))
++        if self.mode == "apple":
++            exact_slots(self.fast_ms)
++            if self.slow_ms:
++                exact_slots(self.slow_ms)
++        self.down_since: dict = {}     # adapter -> monotonic time the link went down
++        self.phase: dict = {}          # adapter -> advert address currently registered
+ 
+     def register(self) -> None:
+         SystemBus().publish_object(self.ADDRESS, AdvertisementData())
++        if self.mode == "apple":
++            SystemBus().publish_object(self.FAST_ADDRESS, TimedAdvertisementData(self.fast_ms))
++            if self.slow_ms:
++                SystemBus().publish_object(self.SLOW_ADDRESS, TimedAdvertisementData(self.slow_ms))
++            log.info("reconnect advert: %d ms for %.0f s, then %s", self.fast_ms, self.fast_s,
++                     ("%d ms" % self.slow_ms) if self.slow_ms else "kernel default")
+         GLib.timeout_add_seconds(self.INTERVAL_SECONDS, self.tick)
+         self.tick()
+ 
++    def wanted_address(self, path: str, now: float) -> ObjPath:
++        if self.mode != "apple":
++            return self.ADDRESS
++        since = self.down_since.setdefault(path, now)
++        if now - since < self.fast_s:
++            return self.FAST_ADDRESS
++        return self.SLOW_ADDRESS if self.slow_ms else self.ADDRESS
++
+     def tick(self) -> bool:
+         try:
+             self.sync()
+@@ -70,22 +109,49 @@ class ReconnectAdvertiser:
+ 
+     def sync(self) -> None:
+         wanted = self.wanted_adapters()
++        now = time.monotonic()
+         # Registering again on every tick is the liveness check: BlueZ drops
+         # the advert when bluetoothd restarts, and answers AlreadyExists while
+         # it still holds it. Both calls go out async because BlueZ reads the
+         # advert back from this process before it replies.
+         for path in wanted:
++            addr = self.wanted_address(path, now)
++            old = self.phase.get(path)
+             hci: Any = SystemBus().get_proxy("org.bluez", path)
++            if old is not None and old != addr:
++                # Phase change: one advert at a time (two would make BlueZ
++                # rotate between them and halve each rate). The new one is
++                # registered from the unregister callback.
++                self.phase[path] = addr
++                hci.UnregisterAdvertisement(
++                    old, callback=self.switched, callback_args=(path, addr)
++                )
++                continue
++            self.phase[path] = addr
+             hci.RegisterAdvertisement(
+-                self.ADDRESS, {}, callback=self.registered, callback_args=(path,)
++                addr, {}, callback=self.registered, callback_args=(path,)
+             )
+             self.active.add(path)
+         for path in self.active - wanted:
+             self.active.discard(path)
++            self.down_since.pop(path, None)
++            addr = self.phase.pop(path, self.ADDRESS)
+             hci = SystemBus().get_proxy("org.bluez", path)
+             hci.UnregisterAdvertisement(
+-                self.ADDRESS, callback=self.unregistered, callback_args=(path,)
++                addr, callback=self.unregistered, callback_args=(path,)
++            )
++
++    def switched(self, call: Callable[[], None], path: str, addr: ObjPath) -> None:
++        try:
++            call()
++        except Exception as ex:
++            log.debug(f"{path}: unregister before phase change: {ex}")
++        if path in self.active and self.phase.get(path) == addr:
++            hci: Any = SystemBus().get_proxy("org.bluez", path)
++            hci.RegisterAdvertisement(
++                addr, {}, callback=self.registered, callback_args=(path,)
+             )
++            log.info(f"{path}: reconnect advert phase -> {addr}")
+ 
+     def registered(self, call: Callable[[], None], path: str) -> None:
+         try:
