@@ -103,3 +103,21 @@ code from the home directory. The privacy branch removes the home-directory
 loading. A full migration (wall program into `/opt/motibeam/wall`, loose
 scripts archived) is a separate change for after the Bluetooth stages. It
 needs approval and one wall restart.
+
+## Rollback procedures (all rehearsed or reversible by construction)
+
+| Change | Rollback | Verified |
+|---|---|---|
+| Privacy deploy (`deploy/pilot01/deploy_privacy.sh`) | `rollback_privacy.sh <backup dir>`: restores the previous commit, the exact working tree (including uncommitted hunks), the config, the drop-ins and the archived home scripts, then restarts the wall | Sandbox rehearsal 2026-12-08: git status and file hashes identical after rollback; only `daemon-reload` and a wall restart were issued |
+| Remote access (`remote_access.sh apply remote\|unused`) | `remote_access.sh rollback <state file>`: re-enables and starts exactly the units that were enabled and active before | Stubbed rehearsal 2026-12-08 |
+| Microphone block | delete `/etc/udev/rules.d/90-motibeam-no-voice-mic.rules`, reload udev, write `1` to the device's `authorized` | by construction; needs owner approval |
+| Whole device | re-flash and repeat this procedure with the previous release commit; configuration from the backup | n/a |
+
+Configuration for a new pilot unit: start from
+`deploy/pilot01/notification_beam.pilot01.example.json`.
+- `voice_input_enabled`, `presence_enabled` and `weather_enabled` are false.
+- The dashboard shows counts only.
+- Cards use `privacy_mode: "title"` (sender or app and title, no message body).
+  The household can choose `"full"` with informed consent. Pilot 01 currently
+  runs `"full"`, the bridge default. The deploy leaves it unchanged; changing
+  it is the owner's decision.

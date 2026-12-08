@@ -221,6 +221,15 @@ def audit_switches(repo):
         out("PASS" if got == v else "WARN", "wall service env %s" % k, got)
 
 
+def audit_logfile():
+    p = "/tmp/motibeam.log"
+    try:
+        mode = os.stat(p).st_mode & 0o777
+        out("PASS" if mode & 0o077 == 0 else "FAIL", "wall log owner-only", "%s mode %o" % (p, mode))
+    except FileNotFoundError:
+        out("INFO", "wall log", "absent")
+
+
 def audit_transcripts():
     """Counts only. Never prints matching lines."""
     targets = ["/tmp/motibeam.log", HOME + "/.bash_history"] + glob.glob(HOME + "/backups/*/*.txt") + \
@@ -275,6 +284,7 @@ def main():
     audit_sensors()
     audit_network()
     audit_services()
+    audit_logfile()
     audit_transcripts()
     if a.json:
         print(json.dumps(results, indent=1))

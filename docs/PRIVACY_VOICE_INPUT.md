@@ -87,54 +87,25 @@ The audible prototype (`v0.2.3-audible`) has a matching test,
 `tests/test_audible_no_mic.py`. It fails if any audible module imports a
 capture or recognition library, or if any command line names a recording tool.
 
-## 12-09 runbook (owner-approved sequence; Bluetooth testing kept separate)
+## 12-09 runbook (owner decision 12-08: presence OFF on the pilot Pi)
 
-The order keeps every privacy step **between** the end of the baseline and the
-start of the Bluetooth logger-only stage. No privacy change falls inside a
-Bluetooth measurement window.
+Every step falls **between** the end of the baseline and the start of the
+Bluetooth logger-only stage. Each step that changes the Pi has a rollback.
 
-1. **08:13 Baseline ends.** Raw evidence snapshot (owner-only, as before).
-   Then generate the 24 h report: the full window, pre-change
-   08:11:43–13:57:36 and post-change 13:59:03–08:11:43.
-2. **Privacy-safe evidence export**, using `tools/privacy_safe_export.py` on
-   branch `bt-reliability`:
-   - Bluetooth addresses and app names are replaced by pseudonyms;
-   - transcript lines are dropped;
-   - the wall's stdout is excluded;
-   - a final gate deletes the export if anything leaks.
+| # | Step | Command / evidence | Rollback |
+|---|---|---|---|
+| 1 | 08:13 baseline ends; raw snapshot; 24 h report (full, pre 08:11:43–13:57:36, post 13:59:03–end) | `tools/reliability_report.py` (bt-reliability) | n/a |
+| 2 | Privacy-safe evidence export | `tools/privacy_safe_export.py` → gate PASS required | delete export dir |
+| 3 | Deploy privacy commit (wall restart only) | `deploy/pilot01/deploy_privacy.sh <COMMIT>`: refuses before the baseline ends, without an export, or with Bluetooth down | `deploy/pilot01/rollback_privacy.sh <backup>` (rehearsed 12-08: byte-identical restore) |
+| 4 | Tests on the Pi (real fonts and dependencies, `nice -n 19`) | `python3 -m unittest tests.test_voice_input`; `SDL_VIDEODRIVER=dummy python3 -m unittest tests.test_presence_off_navigation` | n/a |
+| 5 | Remote control off (VNC; Pi Connect masked). SSH kept | `deploy/pilot01/remote_access.sh apply remote` | `remote_access.sh rollback <state>` |
+| 6 | Restart validation | `device_audit.py --expect-commit <COMMIT>`: no FAIL; no listener on 5555, no connection to :5555; microphone none; env switches PASS; wall visible through the existing LAN viewer (no screenshots saved); dashboard state file updating; a test text shown | step 3 rollback |
+| 7 | Approved reboot test (annotated non-measurement window) | the same audit after boot; the microphone stays deauthorized; the iPhone reconnects automatically (link `synced`, ANCS subscribed); dashboard back; time to first notification recorded | n/a |
+| 8 | Only then: Bluetooth logger-only stage 1 (≥ 12 h) | per `BT_ADVERTISING_PLAN.md` | per plan |
 
-   A trial on 12-08 passed: 14 files, 301 addresses and 27 app names
-   replaced, gate PASS. The trial was deleted afterwards.
-3. **Deploy the privacy branch** (controlled wall restart, about 20 s):
-   1. Back up `spatial_os.py`, `voice_pipeline.py`, `~/voice_pipeline.py`,
-      `~/presence_node.py` and the service drop-ins.
-   2. Apply this branch's changes to `spatial_os.py`, `voice_pipeline.py` and
-      the new `voice_input.py` on top of the working tree. The patch does not
-      touch the uncommitted notification-card hook.
-   3. Replace the drop-in with `deploy/privacy/motibeam.service.d/90-privacy.conf`,
-      which sets `PYTHONNOUSERSITE=1` and turns voice and presence off
-      (presence depends on the owner's decision).
-   4. Move the loose home-directory scripts (`voice_pipeline.py`,
-      `presence_node.py`, `presence_client.py`, `presence_server.py`,
-      `test_voice*.py`, the `ancs_*` probes) and `~/__pycache__` to
-      `~/archive/home-scripts-20261209/`. They are moved, not deleted, and are
-      no longer importable.
-   5. Run `daemon-reload` and restart `motibeam.service` only.
-4. **Verify**:
-   - `sudo python3 -I tools/device_audit.py`: no FAIL on import path, stray
-     modules or microphone;
-   - the wall log shows `input disabled` for voice;
-   - the wall is visible;
-   - the Bluetooth services were not restarted.
-5. **Approved reboot test.** After the reboot:
-   - `device_audit.py` again;
-   - the microphone is still deauthorized and no capture device exists;
-   - the wall, the bridge and the iPhone reconnect;
-   - the reboot is annotated as a non-measurement window.
-6. **Start the Bluetooth logger-only stage** (≥ 12 h), unchanged from the plan.
-
-Rollback for step 3: restore the backups and the previous drop-in, then
-restart the wall. The microphone stays deauthorized in every case.
+Not in this window (prepared, needs a go-ahead):
+`remote_access.sh apply unused` (rpcbind/NFS, CUPS, ModemManager) and moving
+the wall into `/opt/motibeam/wall` (`CLEAN_INSTALL.md`).
 
 ## Transcript copies (counts only; contents not displayed)
 
