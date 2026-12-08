@@ -64,15 +64,21 @@ class Config(Base):
 
     def test_features_and_audible(self):
         for k, v in (("voice_input_enabled", True), ("presence_enabled", True),
-                     ("circlebeam_v2_enabled", True), ("audio_mode", "announce"), ("dashboard_enabled", False)):
+                     ("circlebeam_v2_enabled", True), ("audio_mode", "generic"), ("dashboard_enabled", False)):
             pv.results.clear()
             self.write_cfg(**{k: v})
             pv.check_config()
             self.assertTrue(self.fails(), "%s=%s must FAIL" % (k, v))
-        pv.results.clear()
-        self.write_cfg(audio_mode="announce")
-        pv.check_config(allow_audible=True)
-        self.assertEqual(self.fails(), [])
+        for ok_mode in ("tone", "generic"):
+            pv.results.clear()
+            self.write_cfg(audio_mode=ok_mode)
+            pv.check_config(allow_audible=True)
+            self.assertEqual(self.fails(), [], ok_mode)
+        for bad in ({"audio_mode": "personal"}, {"audio_mode": "generic", "audio_personal_opt_in": True}):
+            pv.results.clear()
+            self.write_cfg(**bad)
+            pv.check_config(allow_audible=True)
+            self.assertTrue(self.fails(), "spoken names must FAIL: %s" % bad)
 
     def test_config_must_be_owner_only(self):
         self.write_cfg()
