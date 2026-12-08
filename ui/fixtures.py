@@ -19,7 +19,7 @@ def _item(kind, t, n):
             "category": kind}
 
 
-def dashboard(missed=2, messages=3, voicemail=1, link="synced", since=None, privacy="counts"):
+def dashboard(missed=2, messages=3, voicemail=1, link="synced", since=None, privacy="count"):
     items = []
     times = {"missed_call": [at(9, 32), at(8, 10), at(7, 55)],
              "message": [at(9, 20), at(9, 5), at(7, 40), at(7, 2)],
@@ -39,9 +39,12 @@ def dashboard(missed=2, messages=3, voicemail=1, link="synced", since=None, priv
     }
 
 
-def card(category, ts=None):
-    return {"id": 1, "category": category, "title": "Sample contact", "app": "Sample",
+def card(category, ts=None, title="Sample contact", body=""):
+    return {"id": 1, "category": category, "title": title, "app": "Sample", "body": body,
             "ts": ts or NOW, "card_seconds": 12}
+
+
+PREVIEW_TEXT = "Running about ten minutes late. See you at lunch, no need to call back."
 
 
 # name -> (mode, dashboard, card, weather, title, kwargs)
@@ -56,6 +59,15 @@ SCENARIOS = [
      "iPhone disconnected", {}),
     ("7_spatial_os", "spatial", dashboard(messages=4), card("message"), WEATHER,
      "Spatial OS navigation", {"selected": 0}),
+]
+
+# Optional privacy levels: OFF by default, shown so the family can decide.
+OPTIONAL = [
+    ("8_optional_caller_name", "accessibility", dashboard(privacy="names"),
+     card("call", title="Sample Caller"), WEATHER, "Optional: caller name (opt-in)", {}),
+    ("9_optional_message_preview", "accessibility", dashboard(messages=4, privacy="preview"),
+     card("message", title="Sample Contact", body=PREVIEW_TEXT), WEATHER,
+     "Optional: sender and message preview (opt-in)", {}),
 ]
 
 # Extra states used by the layout tests (not in the gallery's main seven).

@@ -79,11 +79,12 @@ def ambient(c, st):
     # connection, bottom right, quiet
     f = T.font(c.px(28))
     tw = f.size(st.connection_line())[0]
+    scol = T.AMBER if st.offline else T.TEXT_3
     if c.w - M - tw - c.px(40) > x:
-        s = c.text(st.connection_line(), 28, T.TEXT_3, name="conn", bottomright=(c.w - M, y))
+        s = c.text(st.connection_line(), 28, scol, name="conn", bottomright=(c.w - M, y))
         c.dot((s.left - c.px(18), s.centery), c.px(7), _status_colour(st), name="conn_dot")
     else:   # no room beside the chips: put the status top left, quietly
-        s = c.text(st.connection_line(), 28, T.TEXT_3, name="conn", topleft=(M + c.px(30), M))
+        s = c.text(st.connection_line(), 28, scol, name="conn", topleft=(M + c.px(30), M))
         c.dot((M + c.px(9), s.centery), c.px(7), _status_colour(st), name="conn_dot")
 
 
@@ -122,7 +123,9 @@ def _access_tiles(c, st, rect):
             ic = c.icon(icon(kind, c.px(64), acc), name="tile_icon_" + kind,
                         topleft=(r.left + pad, r.top + pad))
             if live and st.recent[kind] and not st.offline:
-                _pill(c, "New", border, midright=(r.right - pad, ic.centery), name="new_" + kind)
+                # "Recent" (not "New"): the wall cannot know what was already
+                # seen on the phone until acknowledgement tracking exists.
+                _pill(c, "Recent", border, midright=(r.right - pad, ic.centery), name="recent_" + kind)
             label = st.count_label(kind)
             lp = c.fit_px(label, 46, "bold", r.width - 2 * pad, T.ACCESS_MIN_PX)
             sub = None
@@ -225,14 +228,21 @@ def _access_card(c, st, rect, kind):
     tx = ic.right + c.px(40)
     avail = r.right - pad - tx
     who = st.card_name()
-    tp = c.fit_px(title, 124 if kind == "call" and big else (96 if big else 84), "bold", avail, 48)
+    preview = st.card_preview()
+    tsz = 124 if kind == "call" and big and not who else (96 if big and not preview else 84)
+    tp = c.fit_px(title, tsz, "bold", avail, 48)
     lines = [(title, tp, T.TEXT, "bold")]
     if kind == "missed_call" and st.card and st.card.get("ts"):
         lines.append(("at " + clock_str(st.card["ts"]), 52, T.TEXT, "regular"))
     if who:
-        lines.append((who, c.fit_px(who, 64, "regular", avail, 40), T.TEXT, "regular"))
-    hp = 54 if kind == "call" else 46
-    lines.append((hint, c.fit_px(hint, hp, "regular", avail, T.ACCESS_MIN_PX), T.TEXT_2, "regular"))
+        wp = 80 if kind == "call" else 60
+        lines.append((who, c.fit_px(who, wp, "bold", avail, 40), col, "bold"))
+    if preview:
+        for ln in T.wrap(preview, T.font(c.px(44)), avail, 2):
+            lines.append((ln, 44, T.TEXT, "regular"))
+    else:
+        hp = 54 if kind == "call" else 46
+        lines.append((hint, c.fit_px(hint, hp, "regular", avail, T.ACCESS_MIN_PX), T.TEXT_2, "regular"))
     heights = [T.font(c.px(p), w).get_ascent() for _, p, _, w in lines]
     gap = c.px(22)
     total = sum(heights) + gap * (len(lines) - 1)
@@ -253,13 +263,25 @@ def accessibility(c, st):
         _access_card(c, st, (M, y, c.w - 2 * M, c.h - y - M), "call")
         return
     if st.offline:
-        r = c.panel((M, y, c.w - 2 * M, c.px(74)), (44, 32, 14), None, radius=16, name="offline_banner")
-        for msg in ("Counts may be out of date. Check Bluetooth on your iPhone.",
-                    "Counts may be out of date. Check Bluetooth.", "Counts may be out of date."):
-            p = c.fit_px(msg, 38, "regular", r.width - c.px(60), T.ACCESS_MIN_PX)
-            if T.font(c.px(p)).size(msg)[0] <= r.width - c.px(60):
+        # Solid amber, dark text, its own icon: impossible to miss, and the
+        # counts below are dimmed so nobody acts on stale numbers.
+        r = c.panel((M, y, c.w - 2 * M, c.px(136)), T.AMBER, None, radius=20, name="offline_banner")
+        ic = c.icon(icon("phone_off", c.px(86), T.BG, stroke=2.2), name="offline_icon",
+                    midleft=(r.left + c.px(30), r.centery))
+        room = r.right - c.px(30) - (ic.right + c.px(28))
+        for l1, l2 in (("Check Bluetooth on your iPhone", "The counts below may be out of date"),
+                       ("Check Bluetooth on iPhone", "Counts may be out of date")):
+            p1 = c.fit_px(l1, 50, "bold", room, 40)
+            p2 = c.fit_px(l2, 38, "regular", room, T.ACCESS_MIN_PX)
+            if T.font(c.px(p1), "bold").size(l1)[0] <= room and T.font(c.px(p2)).size(l2)[0] <= room:
                 break
-        c.text(msg, p, T.AMBER, maxw=r.width - c.px(40), name="offline_msg", center=r.center)
+        f1, f2 = T.font(c.px(p1), "bold"), T.font(c.px(p2))
+        g = c.px(16)
+        top = r.centery - (f1.get_ascent() + g + f2.get_ascent()) // 2
+        c.text(l1, p1, T.BG, "bold", maxw=room, name="offline_msg",
+               topleft=(ic.right + c.px(28), top - int(f1.get_ascent() * 0.12)))
+        c.text(l2, p2, T.BG, maxw=room, name="offline_msg2",
+               topleft=(ic.right + c.px(28), top + f1.get_ascent() + g - int(f2.get_ascent() * 0.12)))
         y = r.bottom + c.px(20)
     if kind:
         strip_h = c.px(110)
@@ -336,7 +358,8 @@ def _realm_grid(c, rect, selected, cols=3):
 
 def _notif_region(c, st, rect, vertical=True):
     import pygame
-    r = c.panel(rect, T.SURFACE, T.LINE, radius=22, width=2, name="notif_region")
+    r = c.panel(rect, T.SURFACE, T.AMBER if st.offline else T.LINE, radius=22,
+                width=3 if st.offline else 2, name="notif_region")
     pad = c.px(24)
     col = _status_colour(st)
     if vertical:

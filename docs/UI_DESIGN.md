@@ -29,7 +29,7 @@ Spatial OS, **C** incoming call, **T** incoming text, **M** missed call,
 cd ~/src/MotiBeam-SpatialOS && ~/src/.venv-ui/bin/python -m ui.preview --window --size 1280x720
 ```
 
-Tests (layout and behaviour, 39 screen renders):
+Tests (layout and behaviour, 45 screen renders):
 
 ```bash
 cd ~/src/MotiBeam-SpatialOS && SDL_VIDEODRIVER=dummy ~/src/.venv-ui/bin/python -m unittest tests.test_ui_prototypes
@@ -109,15 +109,23 @@ the room.
   a coloured dot and "Updated 9:38 AM" / "Since 8:38 AM" (right).
 * Three fixed tiles in a fixed order: Missed calls, Messages, Voicemail, each
   with a very large count, plain label and "Latest 9:32 AM". Zero counts stay
-  in place, dimmed, so nothing moves around. "New" marks items in the last 30 min.
+  in place, dimmed, so nothing moves around. "Recent" marks items from the
+  last 30 minutes. (Not "New": the wall cannot know what was already seen on
+  the phone until acknowledgement tracking exists.)
 * Incoming call: the whole main area turns into a green "Incoming call —
   Answer on your iPhone" panel; counts are hidden while it rings.
 * Incoming text / missed call / voicemail: a large card with the time, and the
   counts move to a compact strip underneath (no overlap).
-* iPhone disconnected: amber status, an amber line "Counts may be out of date.
-  Check Bluetooth on your iPhone.", counts dimmed.
-* Counts-only privacy by default (no names, never message text). Names only if
-  `privacy` is set to `names` in the dashboard config.
+* iPhone disconnected: amber status at the top plus a solid amber banner with
+  a crossed-out phone icon, "Check Bluetooth on your iPhone" and "The counts
+  below may be out of date"; counts dimmed and "Latest" times hidden. Ambient
+  shows the status in amber; Spatial OS outlines the notification region in amber.
+* Privacy levels (`privacy` in the dashboard state):
+  * `count`, the default: counts only, no names, never message text.
+  * `names` (opt-in): caller / sender name on the card (gallery example 8).
+  * `preview` (proposed opt-in): sender plus a two-line message preview, texts
+    only, never for calls (gallery example 9). The bridge does not write this
+    level yet; it would need a bridge change and the family's consent.
 * No navigation tiles, no keyboard instructions, no ticker.
 
 **Spatial OS.** MotiBeam header (mark, wordmark, weather, date, time), six areas

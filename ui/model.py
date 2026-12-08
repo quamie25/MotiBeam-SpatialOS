@@ -42,8 +42,12 @@ class WallState:
         st = st if isinstance(st, dict) else {}
         self.now = now or time.time()
         self.enabled = bool(st.get("enabled", True))
-        self.privacy = st.get("privacy", "counts")
-        self.names = self.privacy == "names"
+        # "count" (default) | "names" (sender shown) | "preview" (sender and a
+        # short message preview). The bridge writes "count" or "names" today;
+        # "preview" is a proposed opt-in for the participant's family to decide.
+        self.privacy = st.get("privacy", "count")
+        self.names = self.privacy in ("names", "preview")
+        self.preview = self.privacy == "preview"
         self.recent_s = int(st.get("recent_minutes", 30)) * 60
         self.link = st.get("link") or {}
         self.link_state = self.link.get("state", "unknown")
@@ -105,3 +109,9 @@ class WallState:
     def card_name(self):
         """Sender only when the participant chose names; never message text."""
         return (self.card or {}).get("title") if self.names else None
+
+    def card_preview(self):
+        """Message preview only when explicitly opted in, and only for texts."""
+        if self.preview and self.card_kind() == "message":
+            return ((self.card or {}).get("body") or "").strip() or None
+        return None

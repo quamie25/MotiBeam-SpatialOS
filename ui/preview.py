@@ -38,7 +38,7 @@ def draw(size, scenario):
 def build(out):
     os.makedirs(out, exist_ok=True)
     rows, problems = [], []
-    for scen in F.SCENARIOS + F.EXTRA:
+    for scen in F.SCENARIOS + F.OPTIONAL + F.EXTRA:
         for size in F.SIZES:
             surf, c, st = draw(size, scen)
             fn = "%s_%dx%d.png" % (scen[0], size[0], size[1])
@@ -51,7 +51,8 @@ def build(out):
 
 
 def _gallery(out, rows, problems):
-    main = [r for r in rows if not r[0][0].startswith("x_")]
+    opt = [r for r in rows if r[0][0][0] in "89"]
+    main = [r for r in rows if not r[0][0].startswith("x_") and r not in opt]
     extra = [r for r in rows if r[0][0].startswith("x_")]
 
     def figs(rs, size):
@@ -64,6 +65,9 @@ def _gallery(out, rows, problems):
                 '<div class="grid one">%s</div>' % figs(main, (1280, 720))]
     for size, label in (((1920, 1080), "1920×1080"), ((1024, 768), "1024×768 (4:3 layout)")):
         sections.append("<h2>Responsive · %s</h2><div class=\"grid\">%s</div>" % (label, figs(main, size)))
+    sections.append("<h2>Optional privacy levels · off by default (counts only is the default)</h2>"
+                    "<p>Synthetic name and text. Shown only if the participant and family opt in.</p>"
+                    "<div class=\"grid one\">%s</div>" % figs(opt, (1280, 720)))
     sections.append("<h2>Edge cases (tests)</h2><div class=\"grid\">%s</div>" % figs(extra, (1280, 720)))
     status = ("<p class=ok>Layout checks passed: no overlapping elements, everything on screen, "
               "Accessibility text at or above the minimum size, no names in counts-only mode.</p>"

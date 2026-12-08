@@ -37,8 +37,13 @@ def check(c, mode, st):
         for kind, name, r, px in leaves:
             if kind == "text" and px is not None and px < lim:
                 out.append("text too small (%dpx < %dpx): %r" % (px, lim, name))
+    texts = [name for kind, name, r, px in leaves if kind == "text"]
     if not st.names:
-        for kind, name, r, px in leaves:
-            if kind == "text" and "Sample contact" in name:
+        for name in texts:
+            if "sample c" in name.lower():
                 out.append("name shown in counts-only mode: %r" % name)
+    if not st.preview:
+        for name in texts:
+            if "Running about" in name:
+                out.append("message preview shown without opt-in: %r" % name)
     return out

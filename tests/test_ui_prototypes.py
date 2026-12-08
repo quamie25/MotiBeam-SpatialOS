@@ -25,7 +25,7 @@ class UIPrototypes(unittest.TestCase):
         pygame.display.set_mode((1, 1))
 
     def test_layouts(self):
-        for scen in F.SCENARIOS + F.EXTRA:
+        for scen in F.SCENARIOS + F.OPTIONAL + F.EXTRA:
             for size in F.SIZES:
                 with self.subTest(scenario=scen[0], size=size):
                     surf, c, st = draw(size, scen)
@@ -49,6 +49,18 @@ class UIPrototypes(unittest.TestCase):
         st = WallState(F.dashboard(), now=F.NOW)
         self.assertEqual(set(st.counts), {"missed_call", "message", "voicemail"})
         self.assertEqual(st.total, 6)
+
+    def test_counts_only_is_default(self):
+        st = WallState({"link": {"state": "synced"}}, now=F.NOW,
+                       card=F.card("message", body=F.PREVIEW_TEXT))
+        self.assertFalse(st.names)
+        self.assertIsNone(st.card_name())
+        self.assertIsNone(st.card_preview())
+
+    def test_preview_only_for_texts(self):
+        st = WallState(F.dashboard(privacy="preview"), now=F.NOW, card=F.card("call", body="x"))
+        self.assertIsNone(st.card_preview())
+        self.assertEqual(st.card_name(), "Sample contact")
 
     def test_offline_state(self):
         st = WallState(F.dashboard(link="disconnected", since=F.at(8, 38)), now=F.NOW)

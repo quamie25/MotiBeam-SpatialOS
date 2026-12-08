@@ -79,6 +79,21 @@ def fit(text, f, maxw):
     return text.rstrip() + "…" if text else ""
 
 
+def wrap(text, f, maxw, max_lines=2):
+    """Greedy word wrap; the last line gets an ellipsis if text remains."""
+    words, lines = (text or "").split(), []
+    while words and len(lines) < max_lines:
+        line = words.pop(0)
+        while words and f.size(line + " " + words[0])[0] <= maxw:
+            line += " " + words.pop(0)
+        lines.append(fit(line, f, maxw))
+    if words and lines:
+        lines[-1] = fit(lines[-1] + " " + " ".join(words), f, maxw)
+        if not lines[-1].endswith("…"):
+            lines[-1] = fit(lines[-1] + "…", f, maxw)
+    return lines
+
+
 # ---------------------------------------------------------------- canvas
 class Canvas:
     """Wraps the screen surface and records every element drawn.
