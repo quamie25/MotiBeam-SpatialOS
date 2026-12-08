@@ -8,7 +8,7 @@ Evidence labels: **REAL** = observed with the participant's real iPhone.
 **SIM** = simulated (unit tests / fake observer). Nothing is reported as
 passing without one of these. All metrics are metadata only (no message text).
 
-Last updated: 2026-12-08 08:15 CST.
+Last updated: 2026-12-08 08:35 CST.
 
 ## Checkpoint log
 
@@ -22,6 +22,7 @@ Last updated: 2026-12-08 08:15 CST.
 | 12-08 06:47 | **V0.2.1 hardening deployed** (request reduction, cancel on disconnect, messaging allowlist, sync confidence) | d8ea910 |
 | 12-08 06:49-08:08 | Fixes found during reboot / cycle / physical testing (below) | 630f410 .. 5ff110d |
 | 12-08 08:11 | **Fresh 24-hour evaluation started on the stabilised build** | 5ff110d |
+| 12-08 08:35 | Review response: baseline frozen; remote viewer; 30-min gap investigation; V0.2.2 proposal on branch `v0.2.2-proposed`; report split; correction below | docs/tools only |
 
 Builds are recorded in the `bridge_start` metric (from `/opt/motibeam/VERSION`,
 written by install.sh), so every report can be split by build.
@@ -34,16 +35,132 @@ written by install.sh), so every report can be split by build.
 | Detail fetch time (subscribe -> synced) | median 33.1 s, max 48.4 s | **median 4.2 s, max 6.0 s** |
 | Notification readiness (reconnect -> ANCS subscribed) | median 9.0 s, max 15.6 s | median 6.2 s, max 9.8 s (n=12) |
 | Full dashboard sync (reconnect -> sync complete) | median 40.8 s, max 60.0 s | **median 10.2 s, max 14.2 s** (n=12) |
-| Resync success (complete / attempts not cut by a deploy) | **13/19 = 68 %** (6 cut by link drops mid-fetch) | **17/17 = 100 %** (all high confidence) |
+| Resync success (complete / attempts not cut by a deploy) | **11/16 = 69 %** (5 interrupted by link drops mid-fetch) | **17/17 = 100 %** (all high confidence) |
 | Write errors after a disconnect ("Not connected") | 353 | **0** |
 | Unplanned service restarts | 0 | 0 (all restarts were deploys / the reboot test) |
 | "Messages" count | 20 (included Facebook / Threads) | **9-11 Pending messages** (social apps separate, hidden) |
 | False prunes / empty replays trusted | 0 / 0 | 0 / 0 |
 
+**Correction (08:30):** the "before" report committed in 10193ce used a
+window starting 12-07 17:51 instead of 21:11 (epoch typo), which mixed in the
+evening's V0.1 test session and gave "13/19 = 68 %". Regenerated with the
+correct window: 11/16 = 69 %. The other "before" figures were unaffected.
+
 Reports: `docs/RELIABILITY_2026-12-08_pre_v021.md` (before) and
 `docs/RELIABILITY_2026-12-08_v021_testing.md` (after: deploy, reboot, cycles
 and physical tests; deliberate disconnects make its availability figure
 meaningless). Both were produced by `tools/reliability_report.py --since/--until`.
+
+## Measurements: definitions and values
+
+Disconnects are classified with `docs/test_annotations.json` (deliberate
+test windows); everything else is counted as spontaneous.
+
+| Measurement | Definition (source) | Before 379c1e1 (21:11-06:47) | After, test window (06:47-08:11) |
+|---|---|---|---|
+| Bluetooth connection availability | time with the LE link up, from bt_connected/disconnected events | 92.8 % | 56.2 % (dominated by deliberate tests) |
+| ANCS subscription availability | time connected **and** subscribed (BlueZ keeps a stale "Notifying" flag after a drop, so health samples alone over-report) | 92.3 % | 54.5 % |
+| Spontaneous / deliberate disconnects | annotations | 12 / 3 | 1 / 10 |
+| Spontaneous down time | disconnect -> reconnect | median 91 s, max 692 s | the single 1804 s gap (07:06-07:36) |
+| Notification readiness | reconnect -> ANCS subscribed | median 9.0 s, max 15.6 s | median 6.2 s, max 9.8 s |
+| Dashboard synchronisation | reconnect -> sync complete | median 40.8 s, max 60.0 s | median 10.2 s, max 14.2 s |
+| Sync attempts: completed / interrupted | per attempt; bursts < 5 s merged; deploy-cut excluded | 11 / 5 (link drops) | 17 / 0 |
+| iPhone -> Pi latency | phone notification timestamp (1 s resolution) -> bridge | n=1, 2.8 s | live cards median 1.3 s, max 14.1 s; late card 95 s |
+| Pi processing | observer NS receive -> bridge done | n=1, 1291 ms | median 245 ms, max 677 ms |
+| Wall display lag | bridge -> card drawn (renderer "displayed" log) | not available (journal lost at reboot) | median 350 ms, max 2.75 s (card queued behind another) |
+| End-to-end wall display | phone timestamp -> card drawn | not available | **median 2.1 s, p90 6.0 s, max 14.1 s** (n=10) |
+
+The fresh 24 h baseline is the first window with no deliberate tests, so its
+availability figures are the ones to use for the participant.
+
+## Baseline freeze (from 12-08 08:11)
+
+Build 5ff110d unchanged: no deploys, configuration changes, service restarts
+or deliberate disconnects until the 24 h report. Done during the window, all
+read-only or off-Pi: journal/metrics reads, `grim` captures for the viewer
+test (08:21:19-08:21:42, 6 frames, ~0.17 s CPU each), unit tests at nice 19
+in a separate worktree (sandboxed temp files; verified no writes to the real
+state), a journal evidence snapshot (08:25). The remaining Bluetooth-off
+test is deferred until after the baseline.
+
+## Remote display viewer (Priority 2)
+
+Audit of existing capture paths on the Pi:
+
+| Path | State | Assessment |
+|---|---|---|
+| `grim` (Wayland screenshot, labwc) | installed; PNG only (no JPEG support) | used by the viewer; 0.17 s CPU per full-res frame |
+| `wayvnc` | **already running**, listening on all interfaces :5900, TLS + PAM auth | authenticated and encrypted, but allows input and is LAN-visible (see security findings) |
+| ffmpeg / slurp | installed | not needed |
+
+Implemented `tools/remote_viewer/wall_viewer.py` (runs on the Mac, Python
+stdlib only): one SSH master connection with the existing key runs a fixed
+`grim -s 0.5 -` per frame; the latest frame is held in memory only and shown
+on a page served on **127.0.0.1 only**. Read-only (no input path), on demand
+(captures only while the page is open, stops 15 s after), default one frame
+per 5 s (minimum 2 s). Nothing is installed on the Pi and no service is
+touched. Tested 08:21: 97-108 KB per frame, 0.44-0.67 s per frame including
+SSH, listener confirmed on 127.0.0.1 only; test frames deleted.
+Impact assessment: ~0.6 % of one core and ~20 KB/s over 5 GHz Wi-Fi while a
+viewer is open, nothing when closed; considered immaterial, but to keep the
+baseline clean it is used **on demand only** during the 24 h window.
+Privacy: it shows what the wall shows, including any notification card text.
+
+## Investigation: 30-minute disconnect 07:06:17-07:36:21 (read-only)
+
+| Factor | Evidence | Finding |
+|---|---|---|
+| Pi services | health samples 07:06-07:37 | all 5 units active, no restarts |
+| Controller / kernel | kernel and bluetoothd journal for the window | no entries (no resets, errors or firmware messages) |
+| Advertising | advertising daemon log | reconnect advert **up at 07:06:18, down at 07:36:28**: the Pi advertised for the whole gap |
+| Subscription / request load | metrics, observer log | link idle since the 06:58:23 sync; cancel at the drop dropped 0 requests; no ATT watchdog action |
+| Power management | Wi-Fi power save off; BT on UART (no USB autosuspend) | nothing applicable |
+| Radio | Wi-Fi on 5 GHz (5745 MHz, -65 dBm), only event a DHCPv6 renew at 07:16:41 | 2.4 GHz coexistence unlikely; BT RSSI not recorded |
+| iPhone behaviour | timing | the gap falls inside the period the iPhone's notification settings were being checked for test 1 (about 07:01-07:39); reconnect at 07:36:21 preceded the successful test text at 07:39 |
+
+Established: the Pi side was up, idle and advertising for the whole gap; the
+disconnect was clean. **Not established:** the disconnect reason code
+(iPhone-initiated vs. supervision timeout) and why iOS did not reconnect,
+because no HCI trace was running. Most likely explanation is iPhone-side
+(Bluetooth toggled from Control Centre or the phone taken out of range during
+settings checks); the operator's recollection can confirm. Proposed (V0.2.2,
+after the baseline): a passive logger of HCI Disconnection Complete reason
+codes and connection RSSI, metadata only.
+
+## V0.2.2 proposal (branch `v0.2.2-proposed`, commit 1e4963a, NOT deployed)
+
+1. **Late-card eligibility.** Confirmed: in 5ff110d a replayed social item
+   (Facebook, Threads) is eligible for a late card although the dashboard
+   hides it, and it consumes the per-reconnect cap of 3 (REAL: 07:36:30 late
+   Facebook card). Proposed: late cards only for kinds the dashboard shows
+   (messages, missed calls, voicemail; others only with
+   `dashboard_show_other_apps`). Live cards are unchanged.
+2. **Device identity.** Findings: before the reboot BlueZ tracked the phone
+   under its resolvable private address; after the reboot, under the bonded
+   identity (identity key stored), so the path is now expected to be stable.
+   The pending key currently uses the device *name*: a renamed phone would
+   be pruned and re-added once and could get up to 3 duplicate late cards;
+   two phones with the same name would share keys. More fundamentally, one
+   PendingStore serves all phones, so a second phone's sync would prune the
+   first phone's items. Proposed: drop the device component from the key
+   (single bonded phone, as in the pilot) and report a `multiple_devices`
+   metric if ANCS arrives from two device paths within an hour. Multi-phone
+   support stays out of scope (documented by an expected-failure test).
+3. Tests: 81 pass + 1 expected failure (renamed phone, hidden social, cap,
+   opt-ins, second device).
+
+## Security findings (existing, not changed during the baseline)
+
+1. `wayvnc` listens on all interfaces (:5900) with TLS + PAM. It allows
+   remote input. Recommend binding it to 127.0.0.1 (SSH tunnel) or disabling
+   it after the baseline, if not needed for support.
+2. The wall's CircleBeam presence channel (`spatial_os.py`, port 5555)
+   accepts unauthenticated plain-text JSON from any LAN host into the event
+   queue. Outside the notification scope; recommend review.
+3. The journal is volatile (`Storage=volatile`, no syslog): every reboot
+   erases journal evidence (display lag, write errors). Metrics and health
+   files are persistent. Snapshots were taken 06:47 and 08:25; recommend
+   persistent journald (size-capped) after the baseline.
 
 ## V0.2.1 changes (approved 12-08 "Reliability hardening")
 
@@ -157,8 +274,9 @@ then sync 4-5 s). The remainder is iOS reconnect latency (7-83 s here).
 
 ## Open issues and limitations (ranked)
 
-1. **iOS reconnect latency** (REAL): median 43-85 s, but one spontaneous
-   30-minute gap (07:06-07:36) and 11.5 min overnight. Not under Pi control.
+1. **iOS reconnect latency** (REAL): median 43-85 s, but one 30-minute gap
+   (07:06-07:36, Pi advertising throughout; cause not established, see
+   investigation) and 11.5 min overnight.
    Notifications in a gap arrive as late cards (max 3 per reconnect, under
    30 min old) and in the counts.
 2. **Voicemail untested** on the real phone (needs carrier voicemail).
@@ -175,12 +293,14 @@ then sync 4-5 s). The remainder is iOS reconnect latency (7-83 s here).
 8. "Pending" means "still in Notification Centre", so old items persist
    until cleared on the phone; the "Recent" tag separates new ones.
 9. Transient cards still show full text (`privacy_mode: full`, approved V0.1).
+10. Hidden social items can take late cards (fix proposed, V0.2.2 item 1).
+11. Single-phone design; renamed phone edge case (V0.2.2 item 2).
 
 ## Earlier evidence (build 379c1e1, before V0.2.1)
 
 Overnight 12-07 21:11 -> 12-08 06:34 (9.4 h): 110 health samples, 0 restarts,
-phone connected + subscribed 91.8 %, 15 disconnects (4 test cycles, 11
-spontaneous), down time median 85 s / max 692 s, readiness median 9.0 s,
+phone connected + subscribed 91.8 %, 15 disconnects (3 Pi-initiated test
+cycles, 12 spontaneous; cycle 1 found the link already down), down time median 85 s / max 692 s, readiness median 9.0 s,
 replay ~148 items / median 33 s, 18 quiet-hours suppressions, 2 gap items
 recovered as late. Four reconnect cycles 21:18-21:30 all recovered (one
 interrupted by a spontaneous drop, synced at ~+236 s). Full report:
@@ -200,3 +320,9 @@ interrupted by a spontaneous drop, synced at ~+236 s). Full report:
 
 Dashboard remains enabled on the pilot Pi for validation (code default
 `false`), privacy `count`.
+
+After the baseline (planned, not started): snapshot the journal first; write
+the 24 h report; then the deferred physical tests (deliberate Bluetooth-off
+texts sent while the wall shows "Phone not connected"; voicemail once the
+carrier voicemail is set up) and review of the V0.2.2 proposal before any
+deployment.

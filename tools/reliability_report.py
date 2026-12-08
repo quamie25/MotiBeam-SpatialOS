@@ -71,12 +71,38 @@ def journal_count(unit, since, pattern, until=None):
         return None
 
 
+def wall_lags(since, until=None):
+    """id -> wall_lag_ms from the renderer's '[notif] displayed' journal lines
+    (id and category only; no text)."""
+    out = {}
+    try:
+        cmd = ["journalctl", "-u", "motibeam", "--since", "@%d" % since, "-o", "cat", "--no-pager"]
+        if until:
+            cmd += ["--until", "@%d" % until]
+        if os.geteuid() != 0:
+            cmd = ["sudo", "-n"] + cmd
+        txt = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout
+        for line in txt.splitlines():
+            if "[notif] displayed id=" in line and "wall_lag_ms=" in line:
+                try:
+                    nid = int(line.split("id=", 1)[1].split()[0])
+                    out[nid] = int(line.rsplit("wall_lag_ms=", 1)[1].split()[0])
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", type=float, default=24)
     ap.add_argument("--since", help="epoch or 'YYYY-MM-DD HH:MM' (overrides --hours)")
     ap.add_argument("--until", help="epoch or 'YYYY-MM-DD HH:MM' (default now)")
     ap.add_argument("--out")
+    ap.add_argument("--annotations", default=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "docs", "test_annotations.json"),
+        help="JSON list of deliberate test windows {start, end, what} (local 'YYYY-MM-DD HH:MM:SS')")
     a = ap.parse_args()
     until = parse_when(a.until)
     now = until or time.time()
@@ -121,6 +147,56 @@ def main():
         journal_count("ancs4linux-observer", since, "Traceback", until),
         journal_count("ancs4linux-observer", since, "forcing reconnect", until),
         journal_count("ancs4linux-observer", since, "Control Point write", until)))
+    w("")
+
+    # ---------------- availability (time-weighted from events)
+    try:
+        ann = json.load(open(a.annotations))
+    except Exception:
+        ann = []
+    windows = [(time.mktime(time.strptime(x["start"], "%Y-%m-%d %H:%M:%S")),
+                time.mktime(time.strptime(x["end"], "%Y-%m-%d %H:%M:%S")), x.get("what", ""))
+               for x in ann]
+
+    def deliberate(t):
+        return any(s0 <= t <= s1 for s0, s1, _ in windows)
+
+    first = H[0] if H else {}
+    conn = bool(first.get("phone_connected"))
+    sub = conn and bool(first.get("ancs_subscribed"))
+    t_prev, up_conn, up_sub = since, 0.0, 0.0
+    for r in M + [{"t": now, "event": "_end"}]:
+        dt = r["t"] - t_prev
+        up_conn += dt if conn else 0
+        up_sub += dt if sub else 0
+        t_prev = r["t"]
+        e = r["event"]
+        if e == "bt_connected":
+            conn = True
+        elif e == "bt_disconnected":
+            conn, sub = False, False
+        elif e == "ancs_subscribed":
+            sub = conn
+        elif e == "ancs_unsubscribed":
+            sub = False
+    span = max(1.0, now - since)
+    dl = [r for r in M if r["event"] == "bt_disconnected"]
+    dl_del = [r for r in dl if deliberate(r["t"])]
+    conns = [r for r in M if r["event"] == "bt_connected"]
+    w("## Availability (time-weighted from link events)")
+    w("- Bluetooth connection available: %.1f%% of the window." % (100.0 * up_conn / span))
+    w("- ANCS subscription available (connected and subscribed): %.1f%%." % (100.0 * up_sub / span))
+    w("- Disconnects: %d total = %d deliberate (test windows) + %d spontaneous." % (
+        len(dl), len(dl_del), len(dl) - len(dl_del)))
+    w("- Down time before reconnect, spontaneous only (s): %s" % dist(
+        [r.get("down_for_s") for r in conns if not deliberate(r["t"] - (r.get("down_for_s") or 0))]))
+    w("- Down time before reconnect, deliberate only (s): %s" % dist(
+        [r.get("down_for_s") for r in conns if deliberate(r["t"] - (r.get("down_for_s") or 0))]))
+    if windows:
+        inwin = [x for x in windows if x[1] >= since and x[0] <= now]
+        w("- Deliberate test windows in range: %s" % (
+            "; ".join("%s-%s %s" % (hm(x0), time.strftime("%H:%M", time.localtime(x1)), what)
+                      for x0, x1, what in inwin) or "none"))
     w("")
 
     # ---------------- link
@@ -185,7 +261,7 @@ def main():
                 cur["outcome"] = "link_drop"
     oc = Counter(a["outcome"] or "in_progress" for a in attempts)
     counted = sum(v for k, v in oc.items() if k not in ("service_restart", "in_progress"))
-    w("- Sync attempts by outcome: %s" % dict(oc))
+    w("- Sync attempts by outcome (interrupted vs completed): %s" % dict(oc))
     w("- Resync success rate (complete / attempts not cut by a service restart): %s" % (
         "%d/%d = %.0f%%" % (oc["complete"], counted, 100.0 * oc["complete"] / counted) if counted else "n/a"))
     w("- Confidence: %s" % dict(Counter(r.get("confidence", "n/a (pre-V0.2.1)") for r in S)))
@@ -208,8 +284,23 @@ def main():
     w("- Cards shown: %d (%s). Duplicates dropped: %d. Replayed (dashboard only): %d." % (
         len(shown), dict(Counter(r.get("category") for r in shown)), ev["duplicate"], ev["replayed"]))
     w("- Filtered: %s" % dict(Counter(r.get("reason") for r in M if r["event"] == "filtered")))
-    w("- iPhone -> Pi latency (s): %s" % dist([r.get("latency_s") for r in shown]))
-    w("- Pi pipeline (ms): %s" % dist([r.get("pi_pipeline_ms") for r in shown]))
+    lag = wall_lags(since, until)
+    live = [r for r in shown if not r.get("late")]
+    w("- iPhone -> Pi latency, live cards (s; phone timestamp has 1 s resolution): %s" % dist(
+        [r.get("latency_s") for r in live]))
+    w("- Late cards (recovered after a gap), phone -> Pi (s): %s" % dist(
+        [r.get("latency_s") for r in shown if r.get("late")]))
+    w("- Pi processing, observer receive -> bridge done (ms): %s" % dist(
+        [r.get("pi_pipeline_ms") for r in shown]))
+    w("- Wall display lag, bridge -> card on screen (ms): %s" % dist(
+        [lag.get(r.get("id")) for r in shown]))
+    w("- Pi total, observer receive -> on screen (ms): %s" % dist(
+        [r["pi_pipeline_ms"] + lag[r["id"]] for r in shown
+         if r.get("pi_pipeline_ms") is not None and r.get("id") in lag]))
+    w("- End-to-end, iPhone timestamp -> on screen, live cards (s): %s" % dist(
+        [round(r["latency_s"] + lag[r["id"]] / 1000.0, 2) for r in live
+         if r.get("latency_s") is not None and r.get("id") in lag]))
+    w("- Cards with display evidence: %d/%d." % (sum(1 for r in shown if r.get("id") in lag), len(shown)))
     w("- Removals synced from phone: %d (cards) / %d (pending items)." % (ev["removed"], ev["pending_cleared"]))
     w("")
 
