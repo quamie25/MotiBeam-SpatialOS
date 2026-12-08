@@ -1,6 +1,6 @@
 # Notification Beam reliability report
 
-Window: Mon 21:11 -> Tue 06:47 (12.9 h requested). Generated 2026-12-08 08:06. Metadata only.
+Window: Mon 21:11 -> Tue 06:47 (12.9 h requested). Generated 2026-12-08 08:11. Metadata only.
 
 Bridge starts (build): Mon 19:54 pre-V0.2.1 (no marker), Mon 19:59 pre-V0.2.1 (no marker), Mon 20:13 pre-V0.2.1 (no marker), Mon 20:39 pre-V0.2.1 (no marker), Mon 20:42 pre-V0.2.1 (no marker), Mon 21:03 pre-V0.2.1 (no marker), Mon 21:08 pre-V0.2.1 (no marker), Mon 21:10 pre-V0.2.1 (no marker), Mon 21:12 pre-V0.2.1 (no marker), Mon 21:15 pre-V0.2.1 (no marker)
 
@@ -29,7 +29,8 @@ Observer journal: 0 tracebacks, 0 forced reconnects (ATT watchdog), 0 Control Po
 
 ## Reconnect replay (pending resync)
 - Syncs started/completed/aborted: 19/13/0. Complete (all details fetched): 13. Incomplete: 0.
-- Resync success rate (complete / started): 68%
+- Sync attempts by outcome: {'link_drop': 6, 'complete': 13}
+- Resync success rate (complete / attempts not cut by a service restart): 13/19 = 68%
 - Confidence: {'n/a (pre-V0.2.1)': 13}
 - Control Point requests sent per sync: n=12 median=175.0 p90=177 max=177
 - Replayed items fetched in detail per sync: n=0
