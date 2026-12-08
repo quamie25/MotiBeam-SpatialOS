@@ -318,6 +318,47 @@ def main():
     w("- CPU temperature C: %s" % dist([h.get("cpu_c") for h in H]))
     w("- Load (1 min): %s" % dist([h.get("load1") for h in H]))
     w("")
+
+    # ---------------- remote viewer sessions (tools/remote_viewer)
+    # The viewer's capture loop logs monitor_start/monitor_stop on the Pi. CPU,
+    # temperature and link figures taken while it ran are not a clean baseline,
+    # so the periods are listed here and link drops inside them are flagged.
+    V = load(os.path.join(STATE, "monitoring.jsonl"), since - 86400, until)
+    periods, depth, t0, fps = [], 0, None, set()
+    for r in V:
+        if r["event"] == "monitor_start":
+            if depth == 0:
+                t0, fps = r["t"], set()
+            depth += 1
+            fps.add(r.get("fps"))
+        elif r["event"] == "monitor_stop" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                periods.append((t0, r["t"], fps))
+    if depth > 0:
+        periods.append((t0, now, fps | {"running"}))
+    periods = [(x, y, f) for x, y, f in periods if y >= since and x <= now]
+
+    def viewing(t):
+        return any(x <= t <= y for x, y, _ in periods)
+
+    w("## Remote viewer (screen monitoring) periods")
+    if not periods:
+        w("- None in window: performance and link figures are unaffected by the viewer.")
+    else:
+        tot = sum(min(y, now) - max(x, since) for x, y, _ in periods)
+        w("- %d period(s), %.1f min in total (%.2f%% of the window)." % (
+            len(periods), tot / 60, 100.0 * tot / span))
+        w("- Periods (fps): %s" % "; ".join(
+            "%s-%s (%s)" % (time.strftime("%a %H:%M:%S", time.localtime(x)), time.strftime("%H:%M:%S", time.localtime(y)),
+                            ",".join(str(v) for v in sorted(f, key=str)))
+            for x, y, f in periods))
+        hit = [r for r in dl if viewing(r["t"])]
+        w("- Disconnects while the viewer was running: %d%s" % (
+            len(hit), (" (" + ", ".join(time.strftime("%H:%M:%S", time.localtime(r["t"])) for r in hit) + ")") if hit else ""))
+        w("- Health samples taken while the viewer was running: %d/%d." % (
+            sum(1 for h in H if viewing(h["t"])), len(H)))
+    w("")
     text = "\n".join(L) + "\n"
     if a.out:
         with open(a.out, "w") as f:

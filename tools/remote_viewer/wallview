@@ -1,0 +1,75 @@
+#!/bin/bash
+# MotiBeam wall monitor (read-only). Runs on the Mac; nothing is installed on the Pi.
+#   wallview start [fps]   start (default 1 frame/s; 0.2-3)
+#   wallview stop          stop; the Pi capture loop ends with the SSH session
+#   wallview status        running? Pi stream connected? last frame age
+#   wallview url           Mac and iPhone addresses
+#   wallview password      show the viewer password (user name: motibeam)
+#   wallview local [fps]   start for this Mac only (no iPhone access)
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+CONF="$HOME/.config/motibeam-wallview"
+PORT=8765
+PIDF="$CONF/relay.pid"; LOGF="$CONF/relay.log"
+mkdir -p "$CONF"; chmod 700 "$CONF"
+
+lan_ip(){ python3 -c 'import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.connect(("192.168.1.203",22));print(s.getsockname()[0])' 2>/dev/null || echo 127.0.0.1; }
+running(){ [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; }
+
+setup(){
+  if [ ! -s "$CONF/password" ]; then
+    (umask 077; python3 -c 'import secrets;print(secrets.token_urlsafe(12))' > "$CONF/password")
+  fi
+  local ip; ip="$(lan_ip)"
+  # (Re)make the certificate if missing or the Mac's LAN address changed.
+  if [ ! -s "$CONF/cert.pem" ] || [ "$(cat "$CONF/cert.ip" 2>/dev/null)" != "$ip" ]; then
+    local host; host="$(scutil --get LocalHostName 2>/dev/null || hostname -s).local"
+    (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+      -days 825 -subj "/CN=MotiBeam wall viewer" \
+      -addext "subjectAltName=IP:$ip,IP:127.0.0.1,DNS:$host,DNS:localhost" \
+      -addext "extendedKeyUsage=serverAuth" \
+      -keyout "$CONF/key.pem" -out "$CONF/cert.pem" >/dev/null 2>&1) || { echo "openssl failed"; exit 1; }
+    echo "$ip" > "$CONF/cert.ip"
+  fi
+}
+
+urls(){
+  local ip; ip="$(lan_ip)"
+  echo "Mac:    https://localhost:$PORT/"
+  [ "$(cat "$CONF/bind" 2>/dev/null)" = "127.0.0.1" ] || echo "iPhone: https://$ip:$PORT/   (same Wi-Fi as this Mac)"
+  echo "User name: motibeam   Password: run 'wallview password'"
+}
+
+case "${1:-status}" in
+  start|local)
+    if running; then echo "already running (pid $(cat "$PIDF"))"; urls; exit 0; fi
+    setup
+    BIND=0.0.0.0; [ "$1" = local ] && BIND=127.0.0.1
+    echo "$BIND" > "$CONF/bind"
+    FPS="${2:-1}"
+    # Baseline guard (24 h evaluation 12-08 08:11 -> 12-09 08:12): at most 2 fps.
+    if [ -f "$CONF/max_fps" ]; then FPS=$(python3 -c "print(min(float('$FPS'), float(open('$CONF/max_fps').read())))"); fi
+    nohup python3 "$HERE/wall_relay.py" --host "${WALLVIEW_HOST:-motibeam@192.168.1.203}" --fps "$FPS" --port $PORT --bind "$BIND" >> "$LOGF" 2>&1 &
+    echo $! > "$PIDF"
+    sleep 1
+    if running; then echo "wall monitor started ($FPS fps)"; urls; else echo "failed to start; see $LOGF"; tail -5 "$LOGF"; exit 1; fi
+    ;;
+  stop)
+    if running; then kill "$(cat "$PIDF")"; sleep 1; running && kill -9 "$(cat "$PIDF")"; echo "wall monitor stopped"; else echo "not running"; fi
+    rm -f "$PIDF"
+    ;;
+  status)
+    if running; then
+      echo "relay running (pid $(cat "$PIDF"))"
+      curl -sk -u "motibeam:$(cat "$CONF/password")" "https://127.0.0.1:$PORT/status" | python3 -c '
+import json,sys,time
+s=json.load(sys.stdin)
+a=("%.0f s ago" % (time.time()-s["frame_t"])) if s.get("frame_t") else "none yet"
+print("Pi stream:", "connected" if s["connected"] else "idle (starts when a viewer opens the page)", "| fps:", s["fps"], "| last frame:", a, ("| " + s["error"]) if s.get("error") else "")'
+      urls
+    else echo "not running (start with: wallview start)"; fi
+    ;;
+  url) urls ;;
+  password) cat "$CONF/password" ;;
+  *) sed -n '2,9p' "$0"; exit 1 ;;
+esac

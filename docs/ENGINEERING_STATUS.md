@@ -8,7 +8,7 @@ Evidence labels: **REAL** = observed with the participant's real iPhone.
 **SIM** = simulated (unit tests / fake observer). Nothing is reported as
 passing without one of these. All metrics are metadata only (no message text).
 
-Last updated: 2026-12-08 08:35 CST.
+Last updated: 2026-12-08 08:45 CST.
 
 ## Checkpoint log
 
@@ -23,6 +23,7 @@ Last updated: 2026-12-08 08:35 CST.
 | 12-08 06:49-08:08 | Fixes found during reboot / cycle / physical testing (below) | 630f410 .. 5ff110d |
 | 12-08 08:11 | **Fresh 24-hour evaluation started on the stabilised build** | 5ff110d |
 | 12-08 08:35 | Review response: baseline frozen; remote viewer; 30-min gap investigation; V0.2.2 proposal on branch `v0.2.2-proposed`; report split; correction below | docs/tools only |
+| 12-08 08:45 | Live remote display monitor (Mac + iPhone, HTTPS, 1-3 fps), measured Pi impact, monitoring periods in the report; spontaneous disconnect 08:38 during the 3 fps test (open) | docs/tools only |
 
 Builds are recorded in the `bridge_start` metric (from `/opt/motibeam/VERSION`,
 written by install.sh), so every report can be split by build.
@@ -93,18 +94,55 @@ Audit of existing capture paths on the Pi:
 | `wayvnc` | **already running**, listening on all interfaces :5900, TLS + PAM auth | authenticated and encrypted, but allows input and is LAN-visible (see security findings) |
 | ffmpeg / slurp | installed | not needed |
 
-Implemented `tools/remote_viewer/wall_viewer.py` (runs on the Mac, Python
-stdlib only): one SSH master connection with the existing key runs a fixed
-`grim -s 0.5 -` per frame; the latest frame is held in memory only and shown
-on a page served on **127.0.0.1 only**. Read-only (no input path), on demand
-(captures only while the page is open, stops 15 s after), default one frame
-per 5 s (minimum 2 s). Nothing is installed on the Pi and no service is
-touched. Tested 08:21: 97-108 KB per frame, 0.44-0.67 s per frame including
-SSH, listener confirmed on 127.0.0.1 only; test frames deleted.
-Impact assessment: ~0.6 % of one core and ~20 KB/s over 5 GHz Wi-Fi while a
-viewer is open, nothing when closed; considered immaterial, but to keep the
-baseline clean it is used **on demand only** during the 24 h window.
-Privacy: it shows what the wall shows, including any notification card text.
+**Current design (12-08 08:45, replaces the first 127.0.0.1-only prototype):**
+`tools/remote_viewer/` (`wallview` start/stop/status, `wall_relay.py`, README
+with URLs, instructions and removal). The Mac relay holds one SSH session to
+the Pi only while someone is watching; over it a `nice -n 10` Python loop runs
+`grim -l 1 -` at 1-3 fps (default 1) and streams length-prefixed PNG frames.
+The Mac serves the latest frame over HTTPS (self-signed EC certificate, TLS
+1.2+) with a user name and random password to private LAN addresses only, so
+the participant's family can watch from an iPhone on the same Wi-Fi. GET only,
+no input path, frames in memory only, no access log, no port forwarding or
+cloud service; secrets live in `~/.config/motibeam-wallview` on the Mac (700)
+and are not in git. Nothing is installed on the Pi and no service is touched;
+the loop exits when the SSH session ends and 20 s after the last viewer.
+Off unless started; not started at login.
+
+Measured on the Pi (5-sample means, CPU across all cores, idle baseline
+25.7 % / 64.8 C, frames arrived at exactly the requested rate, lag ~0):
+
+| Frame rate | CPU | Temperature | Memory | Wi-Fi |
+|---|---|---|---|---|
+| 1 fps | +4.6 points | +0.9 C | 33 MB | ~1 Mbit/s |
+| 2 fps | +8.3 points | +2.1 C | 36 MB | ~2 Mbit/s |
+| 3 fps | +14.3 points | +3.6 C (max 70.1 C) | 48 MB | ~3 Mbit/s |
+
+Validation (REAL): a frame through the relay showed the actual wall at
+1280x720 (clock, "1 Missed call / Recent", "9 Pending messages", "Phone not
+connected since 8:38 AM"); the frame was not kept. No auth and wrong password
+-> 401, POST -> 405, LAN IP -> 200, TLS 1.2 ECDHE. Page states (Live / Waiting
+/ Reconnecting / Offline) and recovery without reload, iPhone layout and the
+full-screen fallback were checked against a loopback test copy. **Not yet
+validated: a live notification card appearing in the viewer** (needs the
+phone connected).
+
+**Monitoring periods** are logged on the Pi (`monitoring.jsonl`, start/stop and
+fps only) and listed by `tools/reliability_report.py`, which also flags
+disconnects inside them. Periods in the 24 h baseline so far: 08:34:31-08:43:41
+(1, 2, 3 and 1 fps; 6.6 min). During the baseline the frame rate is capped at
+2 fps (`max_fps`).
+
+**Spontaneous disconnect at 08:38:08, during the 3 fps test (open).** The
+phone was in use: two pending items were cleared on it at 08:37:58 and a
+social-app notification arrived at 08:38:02. The Pi kept advertising; the
+phone had not reconnected by 08:45. Cause not established (no HCI trace). The
+viewer adds Wi-Fi traffic on the radio Bluetooth shares, so a link between the
+3 fps test and the drop cannot be excluded from one event; 1 fps is the
+default and the 2 fps cap stays until the evaluation ends. Counted as
+spontaneous; flagged as "during monitoring" in the report.
+
+Privacy: the viewer shows what the wall shows, including notification card
+text, to anyone with the password on the home network.
 
 ## Investigation: 30-minute disconnect 07:06:17-07:36:21 (read-only)
 
