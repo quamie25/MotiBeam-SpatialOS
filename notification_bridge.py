@@ -720,7 +720,11 @@ class Bridge:
         last_sync = self.store.link.get("last_sync")
         if kind and cfg.get("enabled", True) and not app_filtered(cfg, app, app_id):
             sender = title if cfg.get("dashboard_privacy") == "names" else None
-            pkey = pending_key(device, app_id, title, d.get("date")) if d.get("date") else key
+            # Keyed on the device NAME: the BlueZ object path follows the
+            # phone's rotating private address and changed across a Pi reboot
+            # (seen live 2026-12-08 06:50: all 20 items re-added).
+            pkey = (pending_key(str(d.get("device_name") or ""), app_id, title, d.get("date"))
+                    if d.get("date") else key)
             res = self.store.add(nid, pkey, kind, app, sender, sent or now, preexisting,
                                  app_id=app_id.lower(), ancs_cat=ancs_cat, category=category)
             if res != "known":

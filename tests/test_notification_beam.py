@@ -427,6 +427,15 @@ class PendingStoreTests(unittest.TestCase):
         self.assertEqual(dash()["counts"]["message"], 2)
         self.assertEqual(dash()["link"]["state"], "uncertain")
 
+    def test_replay_matches_after_device_path_change(self):
+        self.b.handle_show(notif(700, title="A", date=FIXED_DATE))
+        d = pre(1700, title="A")
+        d["device_handle"] = "/org/bluez/hci0/dev_OTHER"     # rotated address
+        self.sync(d)
+        self.assertEqual(dash()["counts"]["message"], 1)
+        r = [m for m in metrics() if m["event"] == "sync_complete"][-1]
+        self.assertEqual(r["pruned"], 0)
+
     def test_identical_messages_count_twice(self):
         self.b.handle_show(notif(10, body="ok", date=FIXED_DATE))
         self.b.handle_show(notif(11, body="ok", date=FIXED_DATE))
