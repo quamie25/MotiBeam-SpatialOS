@@ -106,6 +106,27 @@ python3 ~/wt-ancs/tools/delivery_report.py --since-minutes 60   # summary + time
 bash ~/wt-ancs/tools/live_monitor.sh                            # live, metadata only
 ```
 
+## Live iPhone findings, 2026-12-07 evening
+
+1. **ATT bearer can close silently while the classic link stays up.**
+   BlueZ then reports `Connected=true`, `ServicesResolved=false`. Upstream
+   ancs4linux ignored `ServicesResolved` and kept a dead subscription. Fixed
+   in the MotiBeam patch (tracking, 5 s state polling, forced-reconnect
+   watchdog with backoff).
+2. **Removal ids never matched card ids** (upstream bug). Fixed.
+3. **OPEN: iPhone sends no live ANCS events over the classic (BR/EDR) link.**
+   With subscription and ATT up, two real texts produced zero HCI packets,
+   and a re-subscribe was rejected with ATT error 0x0E. Only the one-off
+   pre-existing dump arrives. The current bond is a classic/dual-mode bond
+   that the iPhone always reconnects over BR/EDR; with the Pi forced
+   LE-only, the iPhone made no LE connection attempt (reverted).
+   Proposed fix: fresh LE-only pairing (needs approval: forget on iPhone +
+   `bluetoothctl remove`), with the controller persistently LE-only
+   (`ControllerMode = le` in `/etc/bluetooth/main.conf`).
+
+Diagnostic tools: `tools/ancs_tap.py` (raw ANCS event metadata, passive),
+`tools/live_monitor.sh`, `tools/delivery_report.py`.
+
 ## Root causes found in the legacy listener (`ancs_listen.py` v6.1)
 
 1. **No resubscribe after reconnect (main cause of missed notifications).**

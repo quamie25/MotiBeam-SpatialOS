@@ -70,8 +70,122 @@ index d6e99a1..1cc2c70 100644
          )
  
  
+diff --git a/ancs4linux/observer/device.py b/ancs4linux/observer/device.py
+index 08e7f8c..9b51711 100644
+--- a/ancs4linux/observer/device.py
++++ b/ancs4linux/observer/device.py
+@@ -1,4 +1,7 @@
+ import logging
++import time
++
++from gi.repository import GLib  # type: ignore
+ from typing import Optional
+ 
+ from ancs4linux.common.apis import ObserverAPI
+@@ -18,6 +21,12 @@ class MobileDevice:
+ 
+         self.paired = False
+         self.connected = False
++        # MotiBeam: ATT bearer state + watchdog
++        self.services_resolved = False
++        self.att_down_since: Optional[float] = None
++        self.last_forced_disconnect = 0.0
++        self.forced_backoff = 60.0
++        GLib.timeout_add_seconds(5, self._att_watchdog)
+         self.name: Optional[str] = None
+         self.notification_source: Optional[BluezGattCharacteristicAPI] = None
+         self.control_point: Optional[BluezGattCharacteristicAPI] = None
+@@ -46,8 +55,73 @@ class MobileDevice:
+     def set_connected(self, connected: bool) -> None:
+         self.unsubscribe()
+         self.connected = connected
++        self._update_att_state()
++        self.try_subscribe()
++
++    def set_services_resolved(self, resolved: bool) -> None:
++        if resolved == self.services_resolved:
++            return
++        log.info(f"{self.path}: ServicesResolved={resolved}")
++        self.unsubscribe()
++        self.services_resolved = resolved
++        if resolved:
++            self.forced_backoff = 60.0
++        self._update_att_state()
+         self.try_subscribe()
+ 
++    def _update_att_state(self) -> None:
++        if self.connected and not self.services_resolved:
++            if self.att_down_since is None:
++                self.att_down_since = time.monotonic()
++        else:
++            self.att_down_since = None
++
++    def _reconcile(self) -> None:
++        """Read Connected/ServicesResolved straight from BlueZ and fix drift."""
++        try:
++            if getattr(self, "_poll_proxy", None) is None:
++                from ancs4linux.common.dbus import SystemBus
++
++                self._poll_proxy = SystemBus().get_proxy("org.bluez", self.path)
++            connected = bool(self._poll_proxy.Connected)
++            resolved = bool(self._poll_proxy.ServicesResolved)
++        except Exception as e:
++            log.debug(f"{self.path}: state poll failed: {e}")
++            self._poll_proxy = None
++            return
++        if connected != self.connected:
++            log.warning(f"{self.path}: missed Connected change; now {connected}")
++            self.set_connected(connected)
++        if resolved != self.services_resolved:
++            log.warning(f"{self.path}: missed ServicesResolved change; now {resolved}")
++            self.set_services_resolved(resolved)
++
++    def _att_watchdog(self) -> bool:
++        if self.paired:
++            self._reconcile()
++        try:
++            if not (self.paired and self.att_down_since is not None):
++                return True
++            now = time.monotonic()
++            if now - self.att_down_since < 20:
++                return True
++            if now - self.last_forced_disconnect < self.forced_backoff:
++                return True
++            log.warning(
++                f"{self.path}: link up but ANCS/ATT down for "
++                f"{int(now - self.att_down_since)}s; forcing reconnect "
++                f"(next backoff {int(self.forced_backoff)}s)"
++            )
++            self.last_forced_disconnect = now
++            self.forced_backoff = min(self.forced_backoff * 2, 600.0)
++            from ancs4linux.common.dbus import SystemBus
++
++            dev = SystemBus().get_proxy("org.bluez", self.path)
++            dev.Disconnect()
++        except Exception as e:
++            log.warning(f"{self.path}: forced reconnect failed: {e}")
++        return True
++
+     def set_name(self, name: str) -> None:
+         # No self.unsubscribe(): name change is innocent
+         self.name = name
+@@ -64,11 +138,13 @@ class MobileDevice:
+ 
+     def try_subscribe(self) -> None:
+         log.debug(
+-            f"{self.path}: {self.paired} {self.connected} {not self.communicator}"
++            f"{self.path}: {self.paired} {self.connected} "
++            f"{self.services_resolved} {not self.communicator}"
+         )
+         if not (
+             self.paired
+             and self.connected
++            and self.services_resolved
+             and self.name
+             and self.notification_source
+             and self.control_point
 diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
-index 3e99676..3453682 100644
+index 3e99676..8cbaf49 100644
 --- a/ancs4linux/observer/device_comm.py
 +++ b/ancs4linux/observer/device_comm.py
 @@ -1,4 +1,6 @@
@@ -94,7 +208,19 @@ index 3e99676..3453682 100644
  
      def attach(self) -> None:
          assert self.device.notification_source and self.device.data_source
-@@ -55,20 +63,81 @@ class DeviceCommunicator:
+@@ -47,7 +55,10 @@ class DeviceCommunicator:
+         elif notification.type == EventID.NotificationModified:
+             self.ask_for_notification_details(notification)
+         else:
+-            self.device.server.emit_dismiss_notification(notification.id)
++            if notification.type == EventID.NotificationRemoved:  # MotiBeam
++                self.device.server.emit_dismiss_notification(
++                    (self.id + notification.id) % UINT_MAX
++                )
+ 
+     def ask_for_notification_details(self, notification: Notification) -> None:
+         msg = GetNotificationAttributes(
+@@ -55,20 +66,81 @@ class DeviceCommunicator:
              get_positive_action=notification.has_positive_action(),
              get_negative_action=notification.has_negative_action(),
          )
@@ -181,7 +307,7 @@ index 3e99676..3453682 100644
  
      def on_notification_attributes(self, attrs: NotificationAttributes) -> None:
          assert self.device.name
-@@ -83,6 +152,9 @@ class DeviceCommunicator:
+@@ -83,6 +155,9 @@ class DeviceCommunicator:
                  body=attrs.message,
                  positive_action=attrs.positive_action,
                  negative_action=attrs.negative_action,
@@ -191,3 +317,18 @@ index 3e99676..3453682 100644
              )
          )
          self.process_queue()
+diff --git a/ancs4linux/observer/scanner.py b/ancs4linux/observer/scanner.py
+index 29ca4c1..49e6f08 100644
+--- a/ancs4linux/observer/scanner.py
++++ b/ancs4linux/observer/scanner.py
+@@ -71,6 +71,10 @@ class Scanner:
+                 self.devices[device].set_paired(changes["Paired"].unpack())
+             if "Connected" in changes:
+                 self.devices[device].set_connected(changes["Connected"].unpack())
++            if "ServicesResolved" in changes:  # MotiBeam
++                self.devices[device].set_services_resolved(
++                    changes["ServicesResolved"].unpack()
++                )
+             if "Alias" in changes:
+                 self.devices[device].set_name(changes["Alias"].unpack())
+             return

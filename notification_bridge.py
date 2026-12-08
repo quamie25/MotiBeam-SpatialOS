@@ -402,6 +402,10 @@ class Bridge:
     def on_bluez_props(self, iface, changed, invalidated, path=None):
         try:
             now = time.time()
+            if iface == "org.bluez.Device1" and "ServicesResolved" in changed and "Connected" in changed:
+                self.on_bluez_props(iface, {"Connected": changed["Connected"]}, invalidated, path)
+                self.on_bluez_props(iface, {"ServicesResolved": changed["ServicesResolved"]}, invalidated, path)
+                return
             if iface == "org.bluez.Device1" and "Connected" in changed:
                 tag = device_tag(path)
                 if bool(changed["Connected"]):
@@ -416,6 +420,15 @@ class Bridge:
                     self.status["ancs_subscribed"] = False
                     metric("bt_disconnected", device=tag)
                     log("phone link DOWN dev=%s" % tag)
+            elif iface == "org.bluez.Device1" and "ServicesResolved" in changed:
+                # ATT bearer (what ANCS rides on). Can drop while Connected stays true.
+                tag = device_tag(path)
+                up = bool(changed["ServicesResolved"])
+                self.status["att_up"] = up
+                if not up:
+                    self.status["ancs_subscribed"] = False
+                metric("att_up" if up else "att_down", device=tag)
+                log("ATT/GATT link %s dev=%s" % ("UP" if up else "DOWN", tag))
             elif iface == "org.bluez.GattCharacteristic1" and "Notifying" in changed:
                 ch = dbus.Interface(dbus.SystemBus().get_object("org.bluez", path),
                                     "org.freedesktop.DBus.Properties")

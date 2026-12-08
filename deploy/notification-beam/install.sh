@@ -33,7 +33,7 @@ step "Installing ancs4linux into $VENV (reuses distro PyGObject)"
 mkdir -p /opt/ancs4linux
 [ -x "$VENV/bin/python" ] || python3 -m venv --system-site-packages "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade "$SRC"
-"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src"
+"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m, ancs4linux.observer.device as d; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src and 'NotificationRemoved:  # MotiBeam' in src; assert '_att_watchdog' in inspect.getsource(d)"
 for b in ancs4linux-observer ancs4linux-advertising ancs4linux-ctl; do ln -sfn "$VENV/bin/$b" /usr/local/bin/$b; done
 sudo -u "$RUN_USER" git -C "$SRC" checkout -q -- .   # leave the source clean
 

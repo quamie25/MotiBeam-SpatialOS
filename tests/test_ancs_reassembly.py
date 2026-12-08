@@ -140,8 +140,16 @@ class ReassemblyTests(unittest.TestCase):
         self.assertEqual(self.dev.control_point.written, [])
 
     def test_removed_emits_dismiss(self):
+        self.feed_ns(ns_event(13))
+        self.feed_ds(notif_reply(13, "com.apple.MobileSMS", "A", "b"))
         self.feed_ns(ns_event(13, event=2))
         self.assertEqual(len(self.dev.server.dismissed), 1)
+        # MotiBeam fix: removal id must match the id ShowNotification used
+        self.assertEqual(self.dev.server.dismissed[0], self.dev.server.shown[-1].id)
+
+    def test_preexisting_added_is_not_a_removal(self):
+        self.feed_ns(ns_event(17, flags=0x04))
+        self.assertEqual(self.dev.server.dismissed, [])
 
     def test_garbage_resyncs(self):
         self.feed_ds(b"\x09\x01\x02")
