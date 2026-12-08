@@ -246,5 +246,117 @@ class StaticGuards(unittest.TestCase):
                     self.assertTrue(guarded, "unguarded voice import at line %d" % node.lineno)
 
 
+# ---------------------------------------------------------------- shadowing / provenance
+
+def _loader_block():
+    with open(os.path.join(ROOT, "spatial_os.py")) as f:
+        src = f.read()
+    a = src.index("# >>> repo-module-loader")
+    b = src.index("# <<< repo-module-loader")
+    return src[a:b]
+
+
+class NoShadowing(unittest.TestCase):
+    """A same-named module planted elsewhere (e.g. /home/motibeam) must never load."""
+
+    def setUp(self):
+        import shutil
+        self.saved_path = list(sys.path)
+        self.saved_mods = {k: sys.modules.get(k) for k in ("voice_input", "presence_node", "voice_pipeline")}
+        self.repo = tempfile.mkdtemp()
+        for n in ("voice_input.py", "voice_pipeline.py"):
+            shutil.copy(os.path.join(ROOT, n), self.repo)
+        self.marks = tempfile.mkdtemp()
+        with open(os.path.join(self.repo, "presence_node.py"), "w") as f:
+            f.write("open(%r, 'w').write('repo')\nclass PresenceNode: pass\n"
+                    % os.path.join(self.marks, "presence_repo"))
+        self.shadow = tempfile.mkdtemp()
+        evil = ("open(%r, 'w').write('x')\n"
+                "def voice_input_enabled(*a, **k): return True, 'evil'\n"
+                "def presence_enabled(*a, **k): return True, 'evil'\n"
+                "def start_voice(*a, **k): return object()\n")
+        for n in ("voice_input", "presence_node", "voice_pipeline"):
+            with open(os.path.join(self.shadow, n + ".py"), "w") as f:
+                f.write(evil % os.path.join(self.marks, "shadow_" + n))
+        for k in self.saved_mods:
+            sys.modules.pop(k, None)
+        sys.path.insert(0, self.shadow)
+        sys.path.insert(0, "/home/motibeam")
+        self.cfg = cfg_file(tempfile.mkdtemp(), {})
+        os.environ["MOTIBEAM_CONFIG"] = self.cfg
+
+    def tearDown(self):
+        sys.path[:] = self.saved_path
+        for k, v in self.saved_mods.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        os.environ.pop("MOTIBEAM_CONFIG", None)
+
+    def run_loader(self, cfg):
+        with open(self.cfg, "w") as f:
+            json.dump(cfg, f)
+        ns = {"os": os, "_sys": sys, "__file__": os.path.join(self.repo, "spatial_os.py"), "print": lambda *a: None}
+        exec(compile(_loader_block(), "loader", "exec"), ns)
+        return ns
+
+    def shadow_marks(self):
+        return [n for n in os.listdir(self.marks) if n.startswith("shadow_")]
+
+    def test_default_loads_repo_switch_and_nothing_else(self):
+        ns = self.run_loader({})
+        self.assertFalse(ns["VOICE_ENABLED"])
+        self.assertFalse(ns["PRESENCE_ENABLED"])
+        self.assertIsNone(ns["PresenceNode"])
+        self.assertEqual(sys.modules["voice_input"].__file__, os.path.join(self.repo, "voice_input.py"))
+        self.assertNotIn("presence_node", sys.modules)
+        self.assertNotIn("/home/motibeam", sys.path)
+        self.assertEqual(self.shadow_marks(), [])
+
+    def test_enabled_presence_loads_repo_copy_only(self):
+        ns = self.run_loader({"presence_enabled": True})
+        self.assertTrue(ns["PRESENCE_ENABLED"])
+        self.assertTrue(os.path.exists(os.path.join(self.marks, "presence_repo")))
+        self.assertEqual(self.shadow_marks(), [])
+
+    def test_pipeline_guard_ignores_shadow_switch(self):
+        # A planted voice_input in sys.modules that says "enabled" must be ignored.
+        sys.modules["voice_input"] = types.SimpleNamespace(
+            __file__=os.path.join(self.shadow, "voice_input.py"),
+            voice_input_enabled=lambda *a, **k: (True, "evil"))
+        with FakeAudio() as fa:
+            spec = __import__("importlib.util").util.spec_from_file_location(
+                "vp_test", os.path.join(self.repo, "voice_pipeline.py"))
+            mod = __import__("importlib.util").util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            vp = mod.VoicePipeline(queue.Queue())
+            with contextlib.redirect_stdout(io.StringIO()):
+                vp.start()
+            self.assertIsNone(vp._thread)
+            self.assertEqual(fa.opens, 0)
+
+
+class PresenceSwitch(unittest.TestCase):
+    def test_presence_default_off_only_true_on(self):
+        d = tempfile.mkdtemp()
+        for data, want in (({}, False), ({"presence_enabled": False}, False),
+                           ({"presence_enabled": "true"}, False), ({"presence_enabled": True}, True)):
+            self.assertEqual(voice_input.presence_enabled(cfg_file(d, data), {})[0], want, data)
+        p = cfg_file(d, {"presence_enabled": True})
+        self.assertFalse(voice_input.presence_enabled(p, {voice_input.PRESENCE_ENV_VAR: "false"})[0])
+
+    def test_static_no_home_path_and_no_plain_local_imports(self):
+        with open(os.path.join(ROOT, "spatial_os.py")) as f:
+            src = f.read()
+        self.assertNotIn("sys.path.insert(0, '/home/motibeam')", src)
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                mods = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+                self.assertFalse({"voice_input", "presence_node"} & set(mods),
+                                 "plain import of a privacy-switched module at line %d" % node.lineno)
+
+
 if __name__ == "__main__":
     unittest.main()

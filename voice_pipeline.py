@@ -195,6 +195,21 @@ _SAMPLE_RATE     = 16000
 _CHUNK_FRAMES    = 4000   # 0.25 s at 16 kHz
 
 
+def _switch_module():
+    """The repo's voice_input.py, loaded by path: a same-named module elsewhere
+    on sys.path (or already in sys.modules from elsewhere) is never used."""
+    import importlib.util
+    import sys
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_input.py")
+    m = sys.modules.get("voice_input")
+    if m is not None and os.path.abspath(getattr(m, "__file__", "") or "") == path:
+        return m
+    spec = importlib.util.spec_from_file_location("voice_input_repo", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 class VoicePipeline:
     def __init__(self, cmd_queue):
         self._cmd_queue = cmd_queue
@@ -203,8 +218,7 @@ class VoicePipeline:
 
     def start(self):
         try:
-            from voice_input import voice_input_enabled
-            enabled, reason = voice_input_enabled()
+            enabled, reason = _switch_module().voice_input_enabled()
         except Exception:
             enabled, reason = False, "switch_unavailable"
         if not enabled:

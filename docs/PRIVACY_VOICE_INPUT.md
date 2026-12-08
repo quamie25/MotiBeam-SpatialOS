@@ -87,23 +87,61 @@ The audible prototype (`v0.2.3-audible`) has a matching test,
 `tests/test_audible_no_mic.py`. It fails if any audible module imports a
 capture or recognition library, or if any command line names a recording tool.
 
-## Proposed deployment (needs approval; another wall restart of about 20 s)
+## 12-09 runbook (owner-approved sequence; Bluetooth testing kept separate)
 
-1. Back up `spatial_os.py`, `voice_pipeline.py` and `~/voice_pipeline.py`.
-2. Apply this branch's three-file patch to the Pi working tree. It applies on
-   top of the uncommitted notification-card hook: the hunks don't overlap.
-3. Rename the stale `~/voice_pipeline.py` and its `__pycache__` entry to
-   `*.disabled-20261208`, so nothing can import it.
-4. Restart `motibeam.service` only. Check the log shows
-   `[Voice] input disabled (env_off)` and that no capture device is open.
-5. Keep the udev rule and the drop-in as belt and braces.
+The order keeps every privacy step **between** the end of the baseline and the
+start of the Bluetooth logger-only stage. No privacy change falls inside a
+Bluetooth measurement window.
+
+1. **08:13 Baseline ends.** Raw evidence snapshot (owner-only, as before).
+   Then generate the 24 h report: the full window, pre-change
+   08:11:43–13:57:36 and post-change 13:59:03–08:11:43.
+2. **Privacy-safe evidence export**, using `tools/privacy_safe_export.py` on
+   branch `bt-reliability`:
+   - Bluetooth addresses and app names are replaced by pseudonyms;
+   - transcript lines are dropped;
+   - the wall's stdout is excluded;
+   - a final gate deletes the export if anything leaks.
+
+   A trial on 12-08 passed: 14 files, 301 addresses and 27 app names
+   replaced, gate PASS. The trial was deleted afterwards.
+3. **Deploy the privacy branch** (controlled wall restart, about 20 s):
+   1. Back up `spatial_os.py`, `voice_pipeline.py`, `~/voice_pipeline.py`,
+      `~/presence_node.py` and the service drop-ins.
+   2. Apply this branch's changes to `spatial_os.py`, `voice_pipeline.py` and
+      the new `voice_input.py` on top of the working tree. The patch does not
+      touch the uncommitted notification-card hook.
+   3. Replace the drop-in with `deploy/privacy/motibeam.service.d/90-privacy.conf`,
+      which sets `PYTHONNOUSERSITE=1` and turns voice and presence off
+      (presence depends on the owner's decision).
+   4. Move the loose home-directory scripts (`voice_pipeline.py`,
+      `presence_node.py`, `presence_client.py`, `presence_server.py`,
+      `test_voice*.py`, the `ancs_*` probes) and `~/__pycache__` to
+      `~/archive/home-scripts-20261209/`. They are moved, not deleted, and are
+      no longer importable.
+   5. Run `daemon-reload` and restart `motibeam.service` only.
+4. **Verify**:
+   - `sudo python3 -I tools/device_audit.py`: no FAIL on import path, stray
+     modules or microphone;
+   - the wall log shows `input disabled` for voice;
+   - the wall is visible;
+   - the Bluetooth services were not restarted.
+5. **Approved reboot test.** After the reboot:
+   - `device_audit.py` again;
+   - the microphone is still deauthorized and no capture device exists;
+   - the wall, the bridge and the iPhone reconnect;
+   - the reboot is annotated as a non-measurement window.
+6. **Start the Bluetooth logger-only stage** (≥ 12 h), unchanged from the plan.
+
+Rollback for step 3: restore the backups and the previous drop-in, then
+restart the wall. The microphone stays deauthorized in every case.
 
 ## Transcript copies (counts only; contents not displayed)
 
 | Location | Transcript lines | Access | Proposed action |
 |---|---|---|---|
 | Preserved copy of the original log (`~/backups/privacy-containment-*/`) | 211 | 600, in a 700 directory | delete (redacted copy kept as engineering evidence) |
-| Persistent systemd journal, `motibeam.service` | 211 | root + `adm` group | rotate and vacuum **after** tomorrow's baseline evidence export (this removes all journal history, so export and redact first) |
+| Persistent systemd journal, `motibeam.service` | 211 | root + `adm` group (the `motibeam` user is in `adm`) | **Kept: the journal is not deleted.** It cannot be edited line by line, and it holds the Bluetooth baseline evidence. Options for a separate decision: (a) take `motibeam` out of the `adm` group so only root can read it; (b) let journald's size limit age it out (about 50 MB used of a much larger limit, so this would take months); (c) after the export, remove only the archived file covering 06:49–14:00, which also removes that period's Bluetooth logs (the redacted export keeps them). |
 | `~/backups/evidence-baseline-20261208-082502/journal_boot0.txt` (this morning's evidence snapshot) | 50 | 600 | remove those lines in place |
 | `~/.bash_history` | 1 (type not inspected) | 600 | remove that line |
 | Live `/tmp/motibeam.log` | 0 (truncated by the restart after the copy was made) | 600 | none |
@@ -111,9 +149,12 @@ capture or recognition library, or if any command line names a recording tool.
 | Mac (`~/src`, project folder, backups, Downloads) | 0 | n/a | none |
 | Pi 5 receiver (192.168.1.156) | **not checked**: no SSH access | n/a | check needed |
 
-Cleanup script (dry run by default; prints counts only):
-`~/backups/privacy-containment-*/cleanup_transcripts.sh`, with `--apply` for the
-files and `--apply --journal` for the journal. Nothing has been deleted.
+Cleanup script (dry run by default; prints paths and counts only):
+`~/backups/privacy-containment-*/cleanup_transcripts.sh`. With `--apply` it
+changes files only. It **never** touches the systemd journal: the owner
+instructed not to delete the entire journal, and the journal cannot be edited
+selectively. Nothing has been deleted; `--apply` needs separate owner
+authorization.
 
 ## Other microphone code on the Pi (not running)
 

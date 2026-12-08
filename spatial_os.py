@@ -35,21 +35,44 @@ except BlockingIOError:
     sys.exit(0)
 # ─────────────────────────────────────────────────────────────────────────────
 
-_sys.path.insert(0, '/home/motibeam')
-# Voice input (microphone + speech recognition) is OFF unless explicitly enabled
-# with "voice_input_enabled": true in the config (see voice_input.py). While it
-# is off, no voice module is imported and no capture device is opened.
+# >>> repo-module-loader (tested by tests/test_voice_input.py; keep self-contained)
+# Local modules are loaded by absolute path from this repository only. The
+# home directory is never on sys.path, so a stray copy such as
+# /home/motibeam/voice_pipeline.py can never shadow a repository module.
+import importlib.util as _ilu
+_REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+_sys.path[:] = [_p for _p in _sys.path if os.path.abspath(_p or ".") != "/home/motibeam"]
+
+
+def _load_repo_module(name):
+    path = os.path.join(_REPO_DIR, name + ".py")
+    spec = _ilu.spec_from_file_location(name, path)
+    mod = _ilu.module_from_spec(spec)
+    _sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# Privacy switches (voice_input.py): voice input and the CircleBeam presence
+# link are OFF unless explicitly enabled in the config. While off, neither
+# module is imported, no microphone is opened and no presence port is opened.
 try:
-    from voice_input import voice_input_enabled as _voice_input_enabled
-    VOICE_ENABLED = _voice_input_enabled()[0]
-except Exception:
-    VOICE_ENABLED = False
-try:
-    from presence_node import PresenceNode
-    PRESENCE_ENABLED = True
-except Exception as e:
-    print(f"[Presence] Not available: {e}")
-    PRESENCE_ENABLED = False
+    _switches = _load_repo_module("voice_input")
+    VOICE_ENABLED = _switches.voice_input_enabled()[0]
+    PRESENCE_ENABLED = _switches.presence_enabled()[0]
+except Exception as _e:
+    print(f"[Privacy] switch module unavailable ({type(_e).__name__}); voice and presence off")
+    VOICE_ENABLED = PRESENCE_ENABLED = False
+PresenceNode = None
+if PRESENCE_ENABLED:
+    try:
+        PresenceNode = _load_repo_module("presence_node").PresenceNode
+    except Exception as _e:
+        print(f"[Presence] Not available: {type(_e).__name__}")
+        PRESENCE_ENABLED = False
+else:
+    print("[Presence] disabled by configuration; no presence link opened")
+# <<< repo-module-loader
 import time
 import pygame
 import requests
@@ -273,8 +296,7 @@ class MotiBeamOS:
         global VOICE_ENABLED
         self.voice = None
         if VOICE_ENABLED:
-            from voice_input import start_voice
-            self.voice = start_voice(self.voice_queue)
+            self.voice = _sys.modules["voice_input"].start_voice(self.voice_queue)
             if self.voice is None:
                 VOICE_ENABLED = False
         else:
