@@ -61,7 +61,7 @@ the logger will tell.
 | H1 | Slow, non-Apple advertising interval delays iOS rediscovery | long absences | strong circumstantial | fast 20 ms advert for 30 s, then exactly 152.5 ms; compare reconnect-time distribution |
 | H2 | Supervision timeouts (range, body, shared radio) end the link | the drops | plausible, unmeasured | logger: reason 0x08 vs 0x13 (phone ended it), connection interval and timeout |
 | H3 | Reconnects fail during security / GATT setup | 5-10 s connects | 3 events | logger reasons on those; then test with BlueZ's unused battery plugin disabled |
-| H4 | Phone-side behaviour (Low Power Mode, Bluetooth toggles, distance) | some absences | 07:06 coincided with settings | ask the participant's household; note phone location in physical tests |
+| H4 | Phone-side behaviour (Low Power Mode, Bluetooth toggles, distance) | some absences | 07:06 coincided with settings | check the test phone's settings (founder's phone); note phone location in physical tests |
 
 ## Plan after the baseline (one change at a time, each reversible)
 

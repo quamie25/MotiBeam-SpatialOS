@@ -2,9 +2,9 @@
 
 For independent engineering review. Updated at meaningful checkpoints.
 Branch `notification-beam-ancs` (not merged to `main`). Pi 4, Debian 13,
-BlueZ 5.82, controller **LE-only**. Pilot participant's iPhone bonded over LE.
+BlueZ 5.82, controller **LE-only**. The founder's personal iPhone (the test phone) bonded over LE. The Pilot 01 participant has not received equipment and has never paired a phone with either unit.
 
-Evidence labels: **REAL** = observed with the participant's real iPhone.
+Evidence labels: **REAL** = observed with a real iPhone (the founder's personal test phone).
 **SIM** = simulated (unit tests / fake observer). Nothing is reported as
 passing without one of these. All metrics are metadata only (no message text).
 
@@ -402,7 +402,7 @@ Exactly one subscribe attempt per cycle (fix 5 verified), 0 write errors.
 Pi-side work after the phone reconnects is now ~10-15 s (readiness 4-10 s,
 then sync 4-5 s). The remainder is iOS reconnect latency (7-83 s here).
 
-## Physical scenarios (REAL, participant's iPhone, second phone as sender)
+## Physical scenarios (REAL, founder's test iPhone, second phone as sender)
 
 | # | Scenario | Result | Evidence |
 |---|---|---|---|
