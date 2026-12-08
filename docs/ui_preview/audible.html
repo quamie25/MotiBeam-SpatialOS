@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8><title>MotiBeam audible accessibility (prototype)</title>
+<style>
+body{margin:0;background:#0b0d12;color:#e9ecf2;font:16px -apple-system,Helvetica,Arial,sans-serif}
+header{padding:28px 36px 8px}h1{margin:0 0 6px;font-size:26px}p,li{color:#aab2c0;max-width:1000px;line-height:1.5}
+a{color:#f2c14e}table{border-collapse:collapse;margin:10px 36px 40px}
+th,td{border-top:1px solid #262c38;padding:14px 16px;vertical-align:top;text-align:left}
+thead th{color:#b8c0cf;font-weight:600}th img{width:300px;border-radius:8px;border:1px solid #262c38;display:block}
+th div{margin-top:6px}audio{width:250px}.cap{color:#aab2c0;font-size:14px;margin-top:6px;max-width:250px}
+ul{margin:4px 36px;padding-left:20px}
+</style>
+<header><h1>Audible accessibility · optional demonstration</h1>
+<p>Prototype V0.2.3 on branch <code>v0.2.3-audible</code>. Not deployed. Synthetic names only.
+Recorded on the Mac with its offline system voice; the Pi would use an offline engine
+(espeak-ng or Piper) through the existing wired speaker. <a href="index.html">Back to the screen gallery</a>.</p>
+<ul>
+<li><b>Silent is the default.</b> Each household chooses: tone, generic speech, or names (opt-in).</li>
+<li>Never reads message text. Names only with explicit opt-in and the wall's names privacy setting.</li>
+<li>Quiet hours respected (only calls may pass, if allowed). Calls go first and stop other speech.</li>
+<li>Each alert is announced once; several texts become "3 new messages"; alerts cleared on the iPhone are not read out.</li>
+<li>After a reconnect, older alerts are never read one by one. Short Bluetooth drops are not announced.</li>
+<li>Speaker output only: the microphone is never used by this feature. Call audio stays on the iPhone.</li>
+</ul></header>
+<table><thead><tr><th>Event</th><th>Tone (non-musical)</th><th>Generic speech</th><th>Names (opt-in)</th></tr></thead>
+<tr><th><img src="3_incoming_call_1280x720.png" alt=""><div>Incoming call</div></th><td><audio controls preload="none" src="audio/tone_call.m4a"></audio><div class=cap>Tone only</div></td><td><audio controls preload="none" src="audio/generic_call.m4a"></audio><div class=cap>Incoming call. Answer on your iPhone.</div></td><td><audio controls preload="none" src="audio/personal_call.m4a"></audio><div class=cap>Incoming call from Sample Caller. Answer on your iPhone.</div></td></tr>
+<tr><th><img src="4_incoming_text_1280x720.png" alt=""><div>New message</div></th><td><audio controls preload="none" src="audio/tone_message.m4a"></audio><div class=cap>Tone only</div></td><td><audio controls preload="none" src="audio/generic_message.m4a"></audio><div class=cap>New message.</div></td><td><audio controls preload="none" src="audio/personal_message.m4a"></audio><div class=cap>New message from Sample Contact.</div></td></tr>
+<tr><th><img src="5_missed_call_1280x720.png" alt=""><div>Missed call</div></th><td><audio controls preload="none" src="audio/tone_missed_call.m4a"></audio><div class=cap>Tone only</div></td><td><audio controls preload="none" src="audio/generic_missed_call.m4a"></audio><div class=cap>Missed call.</div></td><td><audio controls preload="none" src="audio/personal_missed_call.m4a"></audio><div class=cap>Missed call from Sample Caller.</div></td></tr>
+<tr><th><img src="2_accessibility_dashboard_1280x720.png" alt=""><div>Voicemail</div></th><td><audio controls preload="none" src="audio/tone_voicemail.m4a"></audio><div class=cap>Tone only</div></td><td><audio controls preload="none" src="audio/generic_voicemail.m4a"></audio><div class=cap>New voicemail.</div></td><td><audio controls preload="none" src="audio/personal_voicemail.m4a"></audio><div class=cap>New voicemail from Sample Caller.</div></td></tr>
+<tr><th><img src="6_phone_disconnected_1280x720.png" alt=""><div>iPhone disconnected (after 2 min down)</div></th><td><audio controls preload="none" src="audio/tone_link_lost.m4a"></audio><div class=cap>Tone only</div></td><td><audio controls preload="none" src="audio/generic_link_lost.m4a"></audio><div class=cap>Your iPhone is not connected. Check Bluetooth on your iPhone.</div></td><td><audio controls preload="none" src="audio/personal_link_lost.m4a"></audio><div class=cap>Your iPhone is not connected. Check Bluetooth on your iPhone.</div></td></tr>
+<tr><th><img src="2_accessibility_dashboard_1280x720.png" alt=""><div>iPhone connected again</div></th><td><audio controls preload="none" src="audio/tone_link_restored.m4a"></audio><div class=cap>Tone only</div></td><td><audio controls preload="none" src="audio/generic_link_restored.m4a"></audio><div class=cap>Your iPhone is connected again.</div></td><td><audio controls preload="none" src="audio/personal_link_restored.m4a"></audio><div class=cap>Your iPhone is connected again.</div></td></tr>
+<tr><th><img src="2_accessibility_dashboard_1280x720.png" alt=""><div>Optional summary after a long absence</div></th><td><audio controls preload="none" src="audio/tone_summary.m4a"></audio><div class=cap>Tone only</div></td><td><audio controls preload="none" src="audio/generic_summary.m4a"></audio><div class=cap>While your iPhone was away: 1 missed call and 3 messages.</div></td><td><audio controls preload="none" src="audio/personal_summary.m4a"></audio><div class=cap>While your iPhone was away: 1 missed call and 3 messages.</div></td></tr></table>

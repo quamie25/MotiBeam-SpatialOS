@@ -93,21 +93,58 @@ figcaption{padding:8px 2px;color:#aab2c0;font-size:14px}
         f.write(page)
 
 
-def window(size):
+def _audio(mode):
+    """Optional audible demo (V0.2.3 prototype): same keys, synthetic events."""
+    if not mode:
+        return None
+    from audible.backends import MacBackend
+    from audible.player import Speaker
+    cfg = {"audio_mode": mode, "audio_personal_opt_in": True, "dashboard_privacy": "names",
+           "audio_link_loss_delay_s": 3, "audio_call_repeat_s": 0, "audio_gather_s": 1}
+    sp = Speaker(MacBackend(), cfg).start()
+    sp.link("connected")
+    return sp
+
+
+def window(size, audio=None):
     """Interactive check on a Mac: 1/2/3 modes, C call, T text, M missed,
-    D disconnected, N normal, arrows move the Spatial selection, Esc quits."""
+    D disconnected, N normal, arrows move the Spatial selection, Esc quits.
+    With --audio tone|generic|personal the same keys also play the announcement
+    (disconnection is announced after 3 s here instead of 2 minutes)."""
     screen = pygame.display.set_mode(size)
     mode, scen, sel = "accessibility", F.SCENARIOS[1], 0
+    sp, uid = _audio(audio), [1000]
+
+    def say(key):
+        if sp is None:
+            return
+        uid[0] += 1
+        if key == pygame.K_c:
+            sp.notification(uid[0], "call", "Sample Caller")
+            sp.ringing_uid = uid[0]
+        elif key == pygame.K_t:
+            sp.notification(uid[0], "message", "Sample Contact")
+        elif key == pygame.K_m:
+            sp.removed(getattr(sp, "ringing_uid", None))
+            sp.notification(uid[0], "missed_call", "Sample Caller")
+        elif key == pygame.K_d:
+            sp.link("disconnected")
+        elif key == pygame.K_n:
+            sp.removed(getattr(sp, "ringing_uid", None))
+            sp.link("connected")
     keymap = {pygame.K_c: 2, pygame.K_t: 3, pygame.K_m: 4, pygame.K_d: 5, pygame.K_n: 1}
     while True:
         for e in pygame.event.get():
             if e.type == pygame.QUIT or (e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE):
+                if sp is not None:
+                    sp.close()
                 return
             if e.type == pygame.KEYDOWN:
                 if e.key in (pygame.K_1, pygame.K_2, pygame.K_3):
                     mode = ("ambient", "accessibility", "spatial")[e.key - pygame.K_1]
                 elif e.key in keymap:
                     scen = F.SCENARIOS[keymap[e.key]]
+                    say(e.key)
                 elif e.key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_UP, pygame.K_DOWN):
                     d = {pygame.K_LEFT: -1, pygame.K_RIGHT: 1, pygame.K_UP: -3, pygame.K_DOWN: 3}[e.key]
                     sel = (sel + d) % 6
@@ -123,12 +160,14 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "ui_preview"))
     ap.add_argument("--window", action="store_true")
     ap.add_argument("--size", default="1280x720")
+    ap.add_argument("--audio", choices=["tone", "generic", "personal"],
+                    help="optional audible demo with the window (synthetic names)")
     a = ap.parse_args()
     if not a.window:
         os.environ["SDL_VIDEODRIVER"] = "dummy"
     pygame.init()
     if a.window:
-        window(tuple(int(v) for v in a.size.split("x")))
+        window(tuple(int(v) for v in a.size.split("x")), a.audio)
         return 0
     pygame.display.set_mode((1, 1))
     problems = build(a.out)
