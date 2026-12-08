@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Unattended reliability report for Notification Beam (metadata only).
+
+    python3 tools/reliability_report.py --hours 24 [--out docs/RELIABILITY_<date>.md]
+
+Inputs: ~/.local/state/motibeam/health.jsonl (5-min snapshots),
+~/.local/state/motibeam/delivery_metrics.jsonl (events), and journal error
+counts for the observer. Prints Markdown. Never reads notification text.
+"""
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import time
+from collections import Counter
+
+STATE = os.path.expanduser("~/.local/state/motibeam")
+
+
+def load(path, since):
+    out = []
+    for p in (path + ".1", path):
+        try:
+            with open(p) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("t", 0) >= since:
+                        out.append(r)
+        except OSError:
+            pass
+    return sorted(out, key=lambda r: r["t"])
+
+
+def dist(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return "n=0"
+    p90 = xs[min(len(xs) - 1, int(round(0.9 * (len(xs) - 1))))]
+    return "n=%d median=%s p90=%s max=%s" % (len(xs), round(statistics.median(xs), 2), round(p90, 2),
+                                              round(xs[-1], 2))
+
+
+def hm(t):
+    return time.strftime("%a %H:%M", time.localtime(t))
+
+
+def journal_count(unit, since, pattern):
+    try:
+        out = subprocess.run(["journalctl", "-u", unit, "--since", "@%d" % since, "-o", "cat",
+                              "--no-pager"], capture_output=True, text=True, timeout=60).stdout
+        return sum(1 for line in out.splitlines() if pattern in line)
+    except Exception:
+        return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--hours", type=float, default=24)
+    ap.add_argument("--out")
+    a = ap.parse_args()
+    now = time.time()
+    since = now - a.hours * 3600
+    H = load(os.path.join(STATE, "health.jsonl"), since)
+    M = load(os.path.join(STATE, "delivery_metrics.jsonl"), since)
+    ev = Counter(r["event"] for r in M)
+    L = []
+    w = L.append
+    w("# Notification Beam reliability report")
+    w("")
+    w("Window: %s -> %s (%.1f h requested). Generated %s. Metadata only." % (
+        hm(H[0]["t"]) if H else hm(since), hm(now), a.hours, time.strftime("%Y-%m-%d %H:%M")))
+    w("")
+
+    # ---------------- coverage
+    gaps = [(H[i - 1]["t"], H[i]["t"]) for i in range(1, len(H)) if H[i]["t"] - H[i - 1]["t"] > 600]
+    w("## Monitoring coverage")
+    w("- Health samples: %d (expected about %d at 5-min interval)." % (len(H), int(a.hours * 12)))
+    w("- Gaps over 10 min (Pi off / timer not running): %s" % (
+        ", ".join("%s-%s" % (hm(x), hm(y)) for x, y in gaps) if gaps else "none"))
+    w("")
+
+    # ---------------- services
+    w("## Services")
+    w("| Unit | Samples active | Restarts in window | Max RSS MB |")
+    w("|---|---|---|---|")
+    units = sorted({u for h in H for u in h.get("units", {})})
+    for u in units:
+        s = [h["units"][u] for h in H if u in h.get("units", {})]
+        act = sum(1 for x in s if x.get("active") == "active")
+        rs = [x.get("restarts", 0) for x in s]
+        rss = [x.get("rss_mb") for x in s if x.get("rss_mb") is not None]
+        w("| %s | %d/%d (%.1f%%) | %s | %s |" % (u, act, len(s), 100.0 * act / max(1, len(s)),
+                                               (max(rs) - min(rs)) if rs else "-", max(rss) if rss else "-"))
+    w("")
+    w("Observer journal: %s tracebacks, %s forced reconnects (ATT watchdog), %s Control Point write errors." % (
+        journal_count("ancs4linux-observer", since, "Traceback"),
+        journal_count("ancs4linux-observer", since, "forcing reconnect"),
+        journal_count("ancs4linux-observer", since, "Control Point write")))
+    w("")
+
+    # ---------------- link
+    w("## Phone link")
+    ok = [h for h in H if h.get("phone_connected") and h.get("ancs_subscribed")]
+    w("- Samples with phone connected and ANCS subscribed: %d/%d (%.1f%%)." % (
+        len(ok), len(H), 100.0 * len(ok) / max(1, len(H))))
+    states = Counter(h.get("link_state") for h in H)
+    w("- Dashboard link state across samples: %s" % dict(states))
+    downs = [r.get("down_for_s") for r in M if r["event"] == "bt_connected"]
+    w("- Disconnects: %d. Reconnects: %d. Time down before reconnect (s): %s" % (
+        ev["bt_disconnected"], ev["bt_connected"], dist(downs)))
+    # connect -> subscribed latency
+    lat, last_conn = [], None
+    for r in M:
+        if r["event"] == "bt_connected":
+            last_conn = r["t"]
+        elif r["event"] == "ancs_subscribed" and last_conn:
+            lat.append(r["t"] - last_conn)
+            last_conn = None
+    w("- Reconnect -> ANCS subscribed (s): %s" % dist(lat))
+    w("- ATT down events: %d. Observer down/up: %d/%d." % (ev["att_down"], ev["observer_down"], ev["observer_up"]))
+    w("")
+
+    # ---------------- sync
+    S = [r for r in M if r["event"] == "sync_complete"]
+    w("## Reconnect replay (pending resync)")
+    w("- Syncs started/completed: %d/%d. Complete (all details fetched): %d. Incomplete: %d." % (
+        ev["sync_started"], len(S), sum(1 for r in S if r.get("complete")),
+        sum(1 for r in S if not r.get("complete"))))
+    w("- Replay size: %s" % dist([r.get("replayed") for r in S]))
+    w("- Subscribe -> synced (s): %s" % dist([r.get("took_s") for r in S]))
+    req = Counter()
+    for r in S:
+        req.update(r.get("requests") or {})
+    w("- Control Point requests: %s. Items pruned as cleared while away: %d." % (
+        dict(req), sum(r.get("pruned", 0) for r in S)))
+    w("")
+
+    # ---------------- delivery
+    shown = [r for r in M if r["event"] == "shown"]
+    w("## Deliveries")
+    w("- Cards shown: %d (%s). Duplicates dropped: %d. Replayed (dashboard only): %d." % (
+        len(shown), dict(Counter(r.get("category") for r in shown)), ev["duplicate"], ev["replayed"]))
+    w("- Filtered: %s" % dict(Counter(r.get("reason") for r in M if r["event"] == "filtered")))
+    w("- iPhone -> Pi latency (s): %s" % dist([r.get("latency_s") for r in shown]))
+    w("- Pi pipeline (ms): %s" % dist([r.get("pi_pipeline_ms") for r in shown]))
+    w("- Removals synced from phone: %d (cards) / %d (pending items)." % (ev["removed"], ev["pending_cleared"]))
+    w("")
+
+    # ---------------- pending + device
+    w("## Dashboard pending counts")
+    P = [h for h in H if h.get("pending")]
+    if P:
+        w("- Start: %s  End: %s" % (P[0]["pending"], P[-1]["pending"]))
+    lastsync = [h.get("last_sync") for h in H if h.get("last_sync")]
+    if lastsync:
+        w("- Longest gap since last full sync seen in a sample: %.0f min." % (
+            max(h["t"] - h["last_sync"] for h in H if h.get("last_sync")) / 60))
+    w("")
+    w("## Device")
+    w("- CPU temperature C: %s" % dist([h.get("cpu_c") for h in H]))
+    w("- Load (1 min): %s" % dist([h.get("load1") for h in H]))
+    w("")
+    text = "\n".join(L) + "\n"
+    if a.out:
+        with open(a.out, "w") as f:
+            f.write(text)
+    print(text)
+
+
+if __name__ == "__main__":
+    main()

@@ -37,6 +37,10 @@ upstream, passes 7/7 patched.
 
 Further MotiBeam edits in the same patch (all found on the real iPhone):
 - ANCS Date attribute + category + receive time passed through (latency metrics).
+- PreExisting replay forwarded (`preexisting: true`) with a `SyncState`
+  signal; Control Point requests serialised (one in flight, async, fresh
+  before replay, 4 s timeout + one retry). Upstream's one-blocking-write-per-
+  event flooded the phone on a 55-item replay: ATT 0x0E and a dropped link.
 - `ServicesResolved` tracking, 5 s state polling, ATT watchdog (forced
   reconnect with 60 s -> 600 s backoff).
 - Removal ids use the same id space as shown cards.
@@ -115,6 +119,46 @@ notification; no restart needed.
   HFP/A2DP, so the iPhone keeps call audio. Undo: `sudo deploy/notification-beam/restore-bt-audio.sh`.
 - **Quiet hours 22:00-07:00 retained; `calls_bypass_quiet_hours: true`** (user-configurable
   in `~/.config/motibeam/notification_beam.json`).
+
+## V0.2 persistent dashboard (approved 2026-12-07)
+
+Design: `docs/NOTIFICATION_DASHBOARD_PLAN.md`. Status and evidence:
+`docs/ENGINEERING_STATUS.md`.
+
+**Pending** = still in the iPhone's Notification Centre (ANCS has no
+read/unread). After every (re)subscribe iOS replays everything still there
+(PreExisting). The patched observer forwards that replay and emits
+`SyncState` started/complete; the bridge's `PendingStore` matches replayed
+items to stored ones (app + title prefix + phone timestamp, because iOS
+renumbers UIDs per connection) and prunes items cleared while away **only
+when the replay is complete**.
+
+Config keys (`~/.config/motibeam/notification_beam.json`, applied within 10 s,
+no restart needed):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dashboard_enabled` | `false` | Draw the panel (right column, below the clock) |
+| `dashboard_privacy` | `"count"` | `count` = counts only; `names` = + sender names and times. Never message text |
+| `dashboard_show_other_apps` | `false` | Include non-messaging apps (mail, Home, news...) |
+| `dashboard_recent_minutes` | `30` | Age under which a group gets the "Recent" tag |
+
+Link states on the panel: `synced` (green, "Phone connected / Synced hh:mm"),
+`syncing`/`reconnecting` ("Checking phone..."), `uncertain` (connected but no
+complete replay since the bridge started), `disconnected` ("Phone not
+connected since hh:mm"; counts grey out after 30 min). "All caught up" only
+when `synced` with nothing pending.
+
+Notifications that arrive during a link gap reach the Pi only in the replay.
+If one is newer than the last confirmed sync and under 30 min old it still
+gets a transient card (`shown` metric with `late: true`).
+
+Files: `~/.local/state/motibeam/` is 0700, `dashboard_state.json` 0600.
+Health: `motibeam-notif-health.timer` writes `health.jsonl` every 5 min;
+`python3 tools/reliability_report.py --hours 24` summarises it.
+Reconnect soak: `tools/reconnect_cycles.sh N` (Pi-initiated disconnects).
+
+Rollback of the panel only: set `dashboard_enabled` to `false`.
 
 ## Delivery metrics (metadata only)
 

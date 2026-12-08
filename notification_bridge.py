@@ -80,6 +80,10 @@ ANCS_CATEGORY = {1: "call", 2: "missed_call", 3: "voicemail"}
 # must not put a "call" card on the wall for the whole conversation.
 ANCS_ACTIVE_CALL = 12
 SEEN_TTL = 15 * 60  # identical content within 15 min = duplicate
+# A replayed notification the Pi never saw, dated after the last confirmed
+# sync and younger than this, arrived during a link gap: give it a card.
+LATE_CARD_MAX_AGE_S = 30 * 60
+LATE_CARDS_PER_SYNC = 3   # never flood the wall after a long gap
 
 CONFIG_PATH = os.path.expanduser("~/.config/motibeam/notification_beam.json")
 DEFAULT_CONFIG = {
@@ -497,13 +501,20 @@ class Bridge:
         now = now or time.time()
         state = d.get("state")
         if state == "started":
+            self.late_cards = 0
             self.store.sync_started(now)
             metric("sync_started", device=device_tag(d.get("device_handle", "")))
             log("replay sync started")
         elif state == "complete":
             complete = bool(d.get("complete"))
+            # An empty replay while we hold pending items is only trusted when
+            # the observer forced a real resubscribe (seen live: iOS skips the
+            # replay on reconnect when its CCCD was still enabled).
+            if complete and not d.get("replayed") and self.store.items                     and not d.get("forced"):
+                complete = False
+                metric("sync_empty_untrusted", pending=len(self.store.items))
             r = self.store.sync_complete(complete, now)
-            metric("sync_complete", complete=complete,
+            metric("sync_complete", complete=complete, forced=d.get("forced"),
                    replayed=d.get("replayed"), missing_details=d.get("missing_details"),
                    replay_s=d.get("duration_s"), fetch_s=d.get("fetch_s"),
                    requests=d.get("requests"),
@@ -550,18 +561,30 @@ class Bridge:
         key = content_key(device, app_id, title, body)
         cfg = load_config()
         kind = pending_kind(category, ancs_cat, app_id)
+        res = None
+        last_sync = self.store.link.get("last_sync")
         if kind and cfg.get("enabled", True) and not app_filtered(cfg, app, app_id):
             sender = title if cfg.get("dashboard_privacy") == "names" else None
             pkey = pending_key(device, app_id, title, d.get("date")) if d.get("date") else key
             res = self.store.add(nid, pkey, kind, app, sender, sent or now, preexisting)
             if res != "known":
                 self.write_dashboard(cfg)
+        late = False
         if preexisting:
             # Reconnect replay: already on the phone before this subscribe.
-            # It feeds the dashboard only, never a transient card.
+            # Normally dashboard-only. Exception: it arrived during the link
+            # gap (newer than our last confirmed sync, never seen, recent).
+            late = bool(res == "added" and sent and last_sync and sent > last_sync
+                        and now - sent < LATE_CARD_MAX_AGE_S
+                        and category not in ("call", "active_call")
+                        and getattr(self, "late_cards", 0) < LATE_CARDS_PER_SYNC)
+            if late:
+                self.late_cards = getattr(self, "late_cards", 0) + 1
             metric("replayed", id=nid, app=app, category=category,
-                   ancs_category=ancs_cat, pending_kind=kind)
-            return None
+                   ancs_category=ancs_cat, pending_kind=kind, late=late or None)
+            if not late:
+                return None
+            m["late"] = True
         # A ringing call is always new: the same caller ringing again within
         # the dedupe window must still reach the wall (seen live 2026-12-07:
         # second test call dropped as duplicate). Only the per-id check applies.
@@ -741,6 +764,14 @@ def periodic_check(bridge, bus):
         connected, subscribed = bluez_snapshot(bus)
         bridge.status["phone_connected"] = connected
         bridge.status["ancs_subscribed"] = subscribed
+        # Config edits (dashboard on/off, privacy) apply without a restart.
+        try:
+            m = os.path.getmtime(CONFIG_PATH)
+        except OSError:
+            m = None
+        if m != getattr(bridge, "_cfg_mtime", None):
+            bridge._cfg_mtime = m
+            bridge.write_dashboard()
         st = bridge.store.link
         if not (connected and subscribed):
             if st["state"] in ("synced", "syncing", "uncertain", "unknown"):

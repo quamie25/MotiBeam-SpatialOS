@@ -256,6 +256,48 @@ class PendingStoreTests(unittest.TestCase):
         self.assertEqual(dash()["counts"]["message"], 1)
         self.assertEqual(dash()["link"]["state"], "synced")
 
+    def test_text_received_during_gap_gets_late_card(self):
+        self.sync()                                   # establishes last_sync
+        self.b.link("disconnected")
+        time.sleep(1.1)
+        when = time.strftime("%Y%m%dT%H%M%S")
+        self.sync(pre(30, title="Anne", body="sent while away", date=when))
+        self.assertEqual(len(spool()), 1)
+        self.assertTrue([r for r in metrics() if r["event"] == "shown" and r.get("late")])
+
+    def test_late_cards_capped(self):
+        self.sync()
+        self.b.link("disconnected")
+        time.sleep(1.1)
+        when = time.strftime("%Y%m%dT%H%M%S")
+        self.sync(*[pre(40 + i, title="P%d" % i, body="x", date=when) for i in range(6)])
+        self.assertEqual(len(spool()), nb.LATE_CARDS_PER_SYNC)
+        self.assertEqual(dash()["counts"]["message"], 6)
+
+    def test_empty_replay_untrusted_unless_forced(self):
+        self.b.handle_show(notif(50, title="A", body="x"))
+        self.b.handle_sync({"state": "started"})
+        self.b.handle_sync({"state": "complete", "complete": True, "replayed": 0})
+        self.assertEqual(dash()["counts"]["message"], 1)          # kept
+        self.assertEqual(dash()["link"]["state"], "uncertain")
+        self.b.handle_sync({"state": "started"})
+        self.b.handle_sync({"state": "complete", "complete": True, "replayed": 0, "forced": True})
+        self.assertEqual(dash()["counts"]["message"], 0)          # genuinely cleared
+        self.assertEqual(dash()["link"]["state"], "synced")
+
+    def test_old_replay_never_carded(self):
+        self.sync()
+        old = time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() - 3600))
+        self.sync(pre(31, title="Old", body="yesterday", date=old))
+        self.assertEqual(spool(), [])
+
+    def test_known_item_replayed_not_carded_again(self):
+        self.sync()
+        when = time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() + 2))
+        self.b.handle_show(notif(32, title="A", body="live", date=when))
+        self.sync(pre(1032, title="A", body="li", date=when))
+        self.assertEqual(len(spool()), 1)
+
     def test_complete_replay_prunes_items_cleared_while_away(self):
         self.b.handle_show(notif(6, title="A", body="kept", date=FIXED_DATE))
         self.b.handle_show(notif(7, title="B", body="read on phone while away", date=FIXED_DATE))

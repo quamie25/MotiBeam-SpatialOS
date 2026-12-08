@@ -182,7 +182,7 @@ index d6e99a1..1cc2c70 100644
  
  
 diff --git a/ancs4linux/observer/device.py b/ancs4linux/observer/device.py
-index 08e7f8c..9b51711 100644
+index 08e7f8c..fbac372 100644
 --- a/ancs4linux/observer/device.py
 +++ b/ancs4linux/observer/device.py
 @@ -1,4 +1,7 @@
@@ -295,8 +295,26 @@ index 08e7f8c..9b51711 100644
              and self.name
              and self.notification_source
              and self.control_point
+@@ -93,6 +169,17 @@ class MobileDevice:
+             # Timeouts (timeout=1000 [ms]) do not work.
+             self.data_source.StartNotify()
+             self.notification_source.StartNotify()
++            # MotiBeam: force CCCD on->off->on so iOS replays PreExisting.
++            self.forced_resubscribe = False
++            try:
++                self.notification_source.StopNotify()
++                stopped = True
++            except Exception as e:
++                log.warning(f"{self.path}: NS StopNotify failed: {e}")
++                stopped = False
++            # A failure here propagates: try_asking returns False and retries.
++            self.notification_source.StartNotify()
++            self.forced_resubscribe = stopped
+         except Exception as e:
+             log.warn(
+                 f"Failed to start subscribe to notifications (is phone paired?): {e}"
 diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
-index 3e99676..b87a216 100644
+index 3e99676..b77ab03 100644
 --- a/ancs4linux/observer/device_comm.py
 +++ b/ancs4linux/observer/device_comm.py
 @@ -1,6 +1,12 @@
@@ -564,7 +582,7 @@ index 3e99676..b87a216 100644
  
      def process_queue(self) -> None:
          unprocessed = []
-@@ -117,6 +300,37 @@ class DeviceCommunicator:
+@@ -117,6 +300,38 @@ class DeviceCommunicator:
                  unprocessed.append(data)
          self.notification_queue = unprocessed
  
@@ -589,6 +607,7 @@ index 3e99676..b87a216 100644
 +                "device_handle": self.device.path,
 +                "session": self.id,
 +                "complete": settled,
++                "forced": bool(getattr(self.device, "forced_resubscribe", False)),
 +                "replayed": len(self.sync_seen),
 +                "missing_details": len(self.sync_waiting),
 +                "duration_s": round(self.sync_last - self.sync_t0, 2),

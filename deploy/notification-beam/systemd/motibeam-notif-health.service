@@ -1,0 +1,8 @@
+[Unit]
+Description=Notification Beam health snapshot (metadata only)
+
+[Service]
+Type=oneshot
+User=motibeam
+Environment=HOME=/home/motibeam
+ExecStart=/usr/bin/python3 /opt/motibeam/health_snapshot.py

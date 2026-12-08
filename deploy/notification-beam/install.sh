@@ -48,6 +48,10 @@ for u in ancs4linux-observer ancs4linux-advertising; do
 done
 install -D -m644 "$REPO/notification_bridge.py" /opt/motibeam/notification_bridge.py
 install -D -m644 "$HERE/systemd/motibeam-notification-bridge.service" /etc/systemd/system/motibeam-notification-bridge.service
+# 5-minute metadata-only health snapshots for the unattended reliability report
+install -D -m644 "$REPO/tools/health_snapshot.py" /opt/motibeam/health_snapshot.py
+install -D -m644 "$HERE/systemd/motibeam-notif-health.service" /etc/systemd/system/motibeam-notif-health.service
+install -D -m644 "$HERE/systemd/motibeam-notif-health.timer" /etc/systemd/system/motibeam-notif-health.timer
 systemctl reload dbus.service 2>/dev/null || busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
 # The desktop-integration unit pops GNOME/LXDE toasts over the projector: never install it.
 systemctl --global disable ancs4linux-desktop-integration.service 2>/dev/null || true
@@ -85,6 +89,7 @@ step "Cutover: legacy listener off, ancs4linux + bridge on"
 systemctl daemon-reload
 systemctl disable --now motibeam-ancs.service 2>/dev/null || true
 systemctl enable ancs4linux-observer.service ancs4linux-advertising.service motibeam-notification-bridge.service
+systemctl enable --now motibeam-notif-health.timer
 # Bridge first: it must be listening when the observer resubscribes and the
 # iPhone replays what is still pending (SyncState).
 systemctl restart motibeam-notification-bridge.service
