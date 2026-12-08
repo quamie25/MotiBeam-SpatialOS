@@ -106,7 +106,10 @@ DEFAULT_CONFIG = {
     "calls_bypass_quiet_hours": False,
     "app_allowlist": [],
     "app_blocklist": ["software update", "system"],
-    "privacy_mode": "full",
+    # Pilot residential default (2026-12-08 review): counts only. "title"
+    # (sender/title, no text) and "full" are explicit opt-ins; any other value,
+    # a missing key or an unreadable config falls back to "count".
+    "privacy_mode": "count",
     "max_preview_chars": 120,
     "card_seconds": 12,
     # Persistent dashboard (V0.2). Off until validated on the real phone.
@@ -344,6 +347,17 @@ def pending_kind(category, ancs_cat, app_id, cfg=None):
     if ancs_cat == ANCS_SOCIAL:
         return "message" if (cfg or {}).get("dashboard_social_as_messages") else "social"
     return "other"
+
+
+PRIVACY_MODES = ("count", "title", "full")
+COUNT_LABELS = {"call": "Incoming call", "missed_call": "Missed call",
+                "voicemail": "Voicemail", "message": "New message"}
+
+
+def privacy_mode(cfg):
+    """Wall-card privacy. Fails closed: unknown or missing means counts only."""
+    mode = (cfg or {}).get("privacy_mode", "count")
+    return mode if mode in PRIVACY_MODES else "count"
 
 
 def kind_visible(kind, cfg):
@@ -818,10 +832,12 @@ class Bridge:
             metric("filtered", reason=reason, **m)
             return None
 
-        mode = cfg.get("privacy_mode", "full")
+        mode = privacy_mode(cfg)
         limit = int(cfg.get("max_preview_chars", 120))
         if mode == "count":
-            title, body = app, "1 notification"
+            # Generic wording only: no sender, caller or text, for live, late
+            # (recovered) and call cards alike.
+            title, body = COUNT_LABELS.get(category, app), ""
         elif mode == "title":
             body = ""
         if len(body) > limit:

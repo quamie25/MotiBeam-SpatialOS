@@ -144,8 +144,52 @@ class BridgeTests(unittest.TestCase):
         self.b.handle_show(notif(40, body="secret"))
         self.assertEqual(spool()[-1]["body"], "")
 
+    # ---- residential privacy default (2026-12-08 review) ----------------
+    SECRET_NAME, SECRET_TEXT = "Zelda Quorn", "the spare key is under the mat"
+
+    def assert_spool_private(self, expect_title):
+        e = spool()[-1]
+        blob = json.dumps(spool()) + json.dumps(dash())
+        self.assertNotIn(self.SECRET_NAME, blob)
+        self.assertNotIn(self.SECRET_TEXT, blob)
+        self.assertEqual(e["title"], expect_title)
+        self.assertEqual(e["body"], "")
+
+    def test_default_is_count_for_every_card_kind(self):
+        cfg()                                         # built-in defaults
+        self.assertEqual(nb.DEFAULT_CONFIG["privacy_mode"], "count")
+        cases = ((50, "com.apple.mobilephone", 1, "Phone", "Incoming call"),
+                 (51, "com.apple.mobilephone", 2, "Phone", "Missed call"),
+                 (52, "com.apple.mobilephone", 3, "Phone", "Voicemail"),
+                 (53, "com.apple.MobileSMS", 4, "Messages", "New message"))
+        for i, app_id, cat, name, label in cases:
+            self.b.handle_show(notif(i, app_id=app_id, category=cat, name=name,
+                                     title=self.SECRET_NAME, body=self.SECRET_TEXT))
+            self.assert_spool_private(label)
+
+    def test_unknown_mode_and_broken_config_fail_closed(self):
+        cfg(privacy_mode="counts")                    # typo
+        self.b.handle_show(notif(60, title=self.SECRET_NAME, body=self.SECRET_TEXT))
+        self.assert_spool_private("New message")
+        with open(nb.CONFIG_PATH, "w") as f:
+            f.write("{not json")
+        self.b.handle_show(notif(61, title=self.SECRET_NAME, body=self.SECRET_TEXT + "!"))
+        self.assert_spool_private("New message")
+        os.unlink(nb.CONFIG_PATH)                     # missing config
+        self.b.handle_show(notif(62, title=self.SECRET_NAME, body=self.SECRET_TEXT + "?"))
+        self.assert_spool_private("New message")
+
+    def test_names_and_text_only_with_explicit_opt_in(self):
+        cfg(privacy_mode="title")
+        self.b.handle_show(notif(70, title=self.SECRET_NAME, body=self.SECRET_TEXT))
+        self.assertEqual(spool()[-1]["title"], self.SECRET_NAME)
+        self.assertEqual(spool()[-1]["body"], "")
+        cfg(privacy_mode="full")
+        self.b.handle_show(notif(71, title=self.SECRET_NAME, body="full opt-in text"))
+        self.assertEqual(spool()[-1]["body"], "full opt-in text")
+
     def test_preview_truncation(self):
-        cfg(max_preview_chars=20)
+        cfg(max_preview_chars=20, privacy_mode="full")
         self.b.handle_show(notif(41, body="x" * 200))
         self.assertEqual(len(spool()[-1]["body"]), 20)
 
@@ -376,6 +420,19 @@ class PendingStoreTests(unittest.TestCase):
         self.sync(pre(30, title="Anne", body="sent while away", date=when))
         self.assertEqual(len(spool()), 1)
         self.assertTrue([r for r in metrics() if r["event"] == "shown" and r.get("late")])
+
+    def test_recovered_late_card_is_private_by_default(self):
+        cfg(dashboard_enabled=True)                   # privacy defaults untouched
+        self.sync()
+        self.b.link("disconnected")
+        time.sleep(1.1)
+        when = time.strftime("%Y%m%dT%H%M%S")
+        self.sync(pre(31, title="Zelda Quorn", body="sent while away", date=when))
+        self.assertEqual(len(spool()), 1)
+        self.assertEqual(spool()[-1]["title"], "New message")
+        blob = json.dumps(spool()) + json.dumps(dash()) + open(nb.METRICS_FILE).read()
+        self.assertNotIn("Zelda", blob)
+        self.assertNotIn("sent while away", blob)
 
     def test_late_cards_capped(self):
         self.sync()
