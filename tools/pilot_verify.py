@@ -2,7 +2,16 @@
 """Pilot 01 (Pi 5) acceptance checks, run after deploy/pi5/install_pilot.sh.
 
     sudo python3 -I /opt/motibeam/wall/tools/pilot_verify.py [--display native|720p]
+        [--post-reboot] [--expect-bonds N] [--expect-rtc-battery] [--allow-audible]
         [--compare-bt-with HOST] [--play-test] [--json]
+
+Mandatory acceptance checks (FAIL, never WARN): microphone restriction, privacy
+settings (cards and dashboard counts only, voice/presence/CircleBeam off) and the
+data on disk, device isolation (unique controller identity, LE-only, not
+pairable or discoverable, at most one bonded phone, no second phone seen), active
+cooling and temperature, exactly one wall process. --post-reboot additionally
+proves a reboot happened since installation and that the configuration, units
+and installed code did not drift (/var/lib/motibeam/install-record.json).
 
 Read-only, apart from the optional --play-test (a 1 s tone through the S330).
 Never opens a capture device for reading and never records. The "cannot record"
@@ -26,6 +35,13 @@ USER = "motibeam"
 UID = 1000
 WALL_UNIT = "motibeam-wall.service"
 CONFIG = "/home/motibeam/.config/motibeam/notification_beam.json"
+STATE = "/home/motibeam/.local/state/motibeam"
+RECORD = "/var/lib/motibeam/install-record.json"
+SPOOL = "/tmp/motibeam_notifications/queue.json"     # notification_bridge.SPOOL_FILE
+WALL_PROGRAMS = r"(spatial_os|wall_accessibility)\.py"
+# Count-mode wall card titles: generic labels (residential build) or the app
+# name (baseline build). Bodies are empty or "1 notification".
+GENERIC_TITLES = {"Incoming call", "Missed call", "Voicemail", "New message"}
 S330_ID = "S330"
 results = []
 
@@ -56,7 +72,7 @@ def enabled(unit):
 def check_startup():
     out("PASS" if active(WALL_UNIT) else "FAIL", "wall unit active", WALL_UNIT)
     out("PASS" if enabled(WALL_UNIT) == "enabled" else "FAIL", "wall unit enabled", enabled(WALL_UNIT))
-    procs = [l for l in sh("ps -eo pid,args")[0].splitlines() if re.search(r"python3?\S* .*spatial_os\.py", l)
+    procs = [l for l in sh("ps -eo pid,args")[0].splitlines() if re.search(r"python3?\S* .*" + WALL_PROGRAMS, l)
              and "bash -c" not in l]
     out("PASS" if len(procs) == 1 else "FAIL", "exactly one wall process", "%d running" % len(procs))
     autostart = glob.glob("/home/*/.config/autostart/*motibeam*") + glob.glob("/etc/xdg/autostart/*motibeam*") + \
@@ -135,7 +151,7 @@ def bt_addr():
     return m.group(1) if m else None
 
 
-def check_bluetooth(compare_host):
+def check_bluetooth(compare_host, expect_bonds=None):
     out("PASS" if active("bluetooth") else "FAIL", "bluetooth service active")
     conf = open("/etc/bluetooth/main.conf").read() if os.path.exists("/etc/bluetooth/main.conf") else ""
     out("PASS" if re.search(r"^ControllerMode *= *le", conf, re.M) else "FAIL", "controller LE-only (ANCS)")
@@ -158,11 +174,23 @@ def check_bluetooth(compare_host):
             out("PASS" if m.group(1) != addr else "FAIL", "identity vs other unit", "different" if m.group(1) != addr else "SAME")
     for u in ("ancs4linux-observer", "ancs4linux-advertising", "motibeam-notification-bridge"):
         out("PASS" if active(u) else "FAIL", "%s active" % u)
-    out("PASS" if active("motibeam-notif-health.timer") else "WARN", "health snapshot timer active")
+    out("PASS" if active("motibeam-notif-health.timer") else "FAIL", "health snapshot timer active")
     o, _ = sh("bluetoothctl show")
-    out("PASS" if re.search(r"Pairable: no", o) else "WARN", "not pairable outside a pairing session")
+    out("PASS" if re.search(r"Pairable: no", o) else "FAIL", "not pairable outside a pairing session")
+    out("PASS" if re.search(r"Discoverable: no", o) else "FAIL", "not discoverable")
     bonds = [p for p in glob.glob("/var/lib/bluetooth/*/*") if re.search(r"/([0-9A-F]{2}:){5}[0-9A-F]{2}$", p)]
-    out("INFO", "bonded devices", "%d" % len(bonds))
+    if expect_bonds is None:
+        out("PASS" if len(bonds) <= 1 else "FAIL", "at most one bonded phone", "%d" % len(bonds))
+    else:
+        out("PASS" if len(bonds) == expect_bonds else "FAIL", "bonded phones", "%d (expected %d)" % (len(bonds), expect_bonds))
+    multi = 0
+    try:
+        for line in open(os.path.join(STATE, "delivery_metrics.jsonl")):
+            if '"multiple_devices"' in line:
+                multi += 1
+    except OSError:
+        pass
+    out("PASS" if multi == 0 else "FAIL", "no second phone delivering notifications", "%d event(s)" % multi)
 
 
 # ------------------------------------------------------------------ network
@@ -181,7 +209,7 @@ def check_network():
 
 
 # ------------------------------------------------------------------ config
-def check_config():
+def check_config(allow_audible=False):
     try:
         cfg = json.load(open(CONFIG))
     except Exception as e:
@@ -189,16 +217,99 @@ def check_config():
         return
     for k in ("voice_input_enabled", "presence_enabled", "weather_enabled", "circlebeam_v2_enabled"):
         out("PASS" if cfg.get(k) is not True else "FAIL", "config %s off" % k, str(cfg.get(k, "(absent = off)")))
-    out("PASS" if cfg.get("dashboard_enabled") is True else "WARN", "accessibility dashboard on", str(cfg.get("dashboard_enabled")))
-    out("PASS" if cfg.get("dashboard_privacy", "count") == "count" else "WARN", "dashboard counts only", str(cfg.get("dashboard_privacy")))
-    out("PASS" if cfg.get("privacy_mode") == "title" else "WARN", "cards title-only", str(cfg.get("privacy_mode")))
-    out("INFO", "audible mode", str(cfg.get("audio_mode", "silent")))
+    out("PASS" if cfg.get("dashboard_enabled") is True else "FAIL", "accessibility dashboard on", str(cfg.get("dashboard_enabled")))
+    # Explicit keys required: a missing key means the bridge's built-in default,
+    # which is "full" in the baseline build.
+    out("PASS" if cfg.get("dashboard_privacy") == "count" else "FAIL", "dashboard counts only (no names)", str(cfg.get("dashboard_privacy")))
+    out("PASS" if cfg.get("privacy_mode") == "count" else "FAIL", "wall cards counts only (no sender, no text)", str(cfg.get("privacy_mode")))
+    out("PASS" if cfg.get("dashboard_show_other_apps") is not True else "FAIL", "dashboard hides social/other apps")
+    audio = cfg.get("audio_mode", "silent")
+    out("PASS" if audio == "silent" or (allow_audible and audio in ("tones", "announce")) else "FAIL",
+        "audible mode %s" % ("approved" if allow_audible else "silent"), str(audio))
     mode = os.stat(CONFIG).st_mode & 0o777
-    out("PASS" if mode & 0o077 == 0 else "WARN", "config owner-only", "%o" % mode)
+    out("PASS" if mode & 0o077 == 0 else "FAIL", "config owner-only", "%o" % mode)
     env, _ = sh("systemctl show -p Environment --value %s" % WALL_UNIT)
     for k, v in (("MOTIBEAM_VOICE_INPUT_ENABLED", "false"), ("MOTIBEAM_PRESENCE_ENABLED", "false"),
                  ("MOTIBEAM_WEATHER_ENABLED", "false"), ("PYTHONNOUSERSITE", "1"), ("MOTIBEAM_AUDIO_DEVICE", "default")):
         out("PASS" if "%s=%s" % (k, v) in env.split() else "FAIL", "wall env %s=%s" % (k, v))
+
+
+# ------------------------------------------------------------------ data on disk
+def check_data_privacy():
+    """What the bridge actually wrote: no names, no message text. Prints counts only."""
+    try:
+        dash = json.load(open(os.path.join(STATE, "dashboard_state.json")))
+        senders = sum(1 for i in dash.get("items", []) if isinstance(i, dict) and i.get("sender"))
+        out("PASS" if dash.get("privacy") == "count" and senders == 0 else "FAIL",
+            "dashboard state holds no names", "%d named item(s)" % senders)
+    except FileNotFoundError:
+        out("INFO", "dashboard state", "not written yet")
+    except Exception as e:
+        out("FAIL", "dashboard state readable", type(e).__name__)
+    try:
+        q = json.load(open(SPOOL))
+        bad = [e for e in q if isinstance(e, dict) and (
+            (e.get("body") or "") not in ("", "1 notification") or
+            (e.get("title") not in GENERIC_TITLES and e.get("title") != e.get("app")))]
+        out("PASS" if not bad else "FAIL", "wall cards hold no names or text", "%d of %d card(s) not generic" % (len(bad), len(q)))
+    except FileNotFoundError:
+        out("INFO", "wall card spool", "no cards yet")
+    except Exception as e:
+        out("FAIL", "wall card spool readable", type(e).__name__)
+
+
+# ------------------------------------------------------------------ clock
+def check_clock(expect_rtc):
+    o, _ = sh("timedatectl show -p NTPSynchronized --value")
+    out("INFO", "clock synchronised over the network", o.strip() or "unknown")
+    rtc = "/sys/class/rtc/rtc0"
+    if not os.path.isdir(rtc):
+        out("FAIL" if expect_rtc else "INFO", "real-time clock present", "no rtc0")
+        return
+    try:
+        drift = abs(int(open(rtc + "/since_epoch").read()) - int(__import__("time").time()))
+    except Exception:
+        drift = None
+    try:
+        volts = int(open(rtc + "/charging_voltage").read())
+    except Exception:
+        volts = 0
+    if expect_rtc:
+        out("PASS" if volts >= 3000000 else "FAIL", "RTC battery charging enabled", "%d uV" % volts)
+        out("PASS" if drift is not None and drift <= 120 else "FAIL", "RTC agrees with system time",
+            "%s s apart" % drift)
+    else:
+        out("INFO", "RTC battery", "not expected (time after a power cut needs the network)")
+
+
+# ------------------------------------------------------------------ after reboot
+def sha(p):
+    import hashlib
+    try:
+        return hashlib.sha256(open(p, "rb").read()).hexdigest()
+    except OSError:
+        return None
+
+
+def check_post_reboot():
+    try:
+        rec = json.load(open(RECORD))
+    except Exception as e:
+        out("FAIL", "install record readable", type(e).__name__)
+        return
+    boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+    out("PASS" if rec.get("boot_id") and boot != rec["boot_id"] else "FAIL", "rebooted since installation")
+    out("PASS" if sha(CONFIG) == rec.get("config_sha256") else "FAIL", "configuration unchanged since installation")
+    drift = [u for u, h in (rec.get("units_sha256") or {}).items() if sha("/etc/systemd/system/" + u) != h]
+    out("PASS" if not drift else "FAIL", "service definitions unchanged", ", ".join(drift) or "none")
+    v = open("/opt/motibeam/VERSION").read() if os.path.exists("/opt/motibeam/VERSION") else ""
+    out("PASS" if rec.get("wall", "x") in v and rec.get("beam", "x") in v else "FAIL", "installed commits match the record")
+    for k in ("wall", "beam", "beam_profile", "ancs4linux", "audible", "interface"):
+        out("INFO", "installed %s" % k, str(rec.get(k)))
+    failed, _ = sh("systemctl --failed --no-legend --plain")
+    out("PASS" if not failed.strip() else "FAIL", "no failed units after boot", " ".join(l.split()[0] for l in failed.splitlines() if l.split()) or "none")
+    n, _ = sh("systemctl show -p NRestarts --value %s" % WALL_UNIT)
+    out("PASS" if n.strip() == "0" else "FAIL", "wall started once at boot (no restart loop)", "NRestarts=%s" % n.strip())
 
 
 # ------------------------------------------------------------------ display / thermal
@@ -220,10 +331,18 @@ def check_thermal():
     thr, _ = sh("vcgencmd get_throttled")
     m = re.search(r"([\d.]+)", t)
     temp = float(m.group(1)) if m else None
-    out("PASS" if temp is not None and temp < 75 else "WARN", "SoC temperature", t.strip())
+    out("PASS" if temp is not None and temp < 75 else "FAIL", "SoC temperature below 75 C", t.strip())
     out("PASS" if "0x0" in thr else "FAIL", "never throttled since boot", thr.strip())
     fan = [h for h in glob.glob("/sys/class/hwmon/hwmon*/fan1_input")]
-    out("PASS" if fan else "WARN", "active cooler detected", "yes" if fan else "no fan tachometer")
+    out("PASS" if fan else "FAIL", "active cooler connected (fan tachometer)", "yes" if fan else "no fan")
+    if fan:
+        try:
+            rpm = int(open(fan[0]).read())
+        except Exception:
+            rpm = -1
+        # The firmware fan curve keeps the fan off when cool; it must run when warm.
+        warm = temp is not None and temp >= 60
+        out("PASS" if rpm > 0 or not warm else "FAIL", "fan runs when warm", "%d rpm at %s" % (rpm, t.strip()))
 
 
 def main():
@@ -232,15 +351,23 @@ def main():
     ap.add_argument("--compare-bt-with", metavar="HOST")
     ap.add_argument("--play-test", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--post-reboot", action="store_true", help="binding acceptance run after the reboot")
+    ap.add_argument("--expect-bonds", type=int, help="exact bonded phones (0 at handover reset, 1 after pairing)")
+    ap.add_argument("--expect-rtc-battery", action="store_true")
+    ap.add_argument("--allow-audible", action="store_true", help="owner approved audible mode")
     a = ap.parse_args()
     if os.geteuid() != 0:
         print("run with sudo", file=sys.stderr)
         return 2
     check_startup()
     check_audio(a.play_test)
-    check_bluetooth(a.compare_bt_with)
+    check_bluetooth(a.compare_bt_with, a.expect_bonds)
     check_network()
-    check_config()
+    check_config(a.allow_audible)
+    check_data_privacy()
+    check_clock(a.expect_rtc_battery)
+    if a.post_reboot:
+        check_post_reboot()
     check_display(a.display)
     check_thermal()
     if a.json:

@@ -16,10 +16,13 @@ Environment=DISPLAY=:0
 Environment=SDL_VIDEODRIVER=x11
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PYTHONDONTWRITEBYTECODE=1
+# spatial_os.py (development dashboard) or wall_accessibility.py (approved
+# accessibility interface); set by the installer in 92-interface.conf.
+Environment=MOTIBEAM_WALL_PROGRAM=spatial_os.py
 # Wait for the autologin desktop (Xwayland :0) before the first start.
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -S /tmp/.X11-unix/X0 ] && exit 0; sleep 1; done; exit 1'
 # Same logging pattern as the Pi 4: RAM-only log, owner-only via UMask.
-ExecStart=/bin/bash -c 'exec python3 -u spatial_os.py 2>&1 | tee /tmp/motibeam.log'
+ExecStart=/bin/bash -c 'exec python3 -u "$$MOTIBEAM_WALL_PROGRAM" 2>&1 | tee /tmp/motibeam.log'
 Restart=always
 RestartSec=5
 

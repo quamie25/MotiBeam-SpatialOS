@@ -9,7 +9,12 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
 WALL="${1:-$(git -C "$REPO" rev-parse HEAD)}"
 T="$(mktemp -d)"; R="$T/root"; S="$T/stubs"; export CALLS="$T/calls.log"
-mkdir -p "$R"/{proc/device-tree,etc/bluetooth,boot/firmware,home/motibeam/.config/autostart,var/lib/bluetooth/AA,usr/local/bin} "$S"
+mkdir -p "$R"/{proc/device-tree,proc/sys/kernel/random,etc/bluetooth,boot/firmware,home/motibeam/.config/autostart,var/lib/bluetooth/AA,usr/local/bin,sys/block/mmcblk0/device} "$S"
+echo 0x5a3c91f2 > "$R/sys/block/mmcblk0/device/serial"; echo 250069680 > "$R/sys/block/mmcblk0/size"
+echo 11111111-2222-3333-4444-555555555555 > "$R/proc/sys/kernel/random/boot_id"
+echo 0123456789abcdef0123456789abcdef > "$R/etc/machine-id"          # first boot: now
+printf '[all]\ndtoverlay=vc4-kms-v3d\n' > "$R/boot/firmware/config.txt"
+TOKEN=FRESH-91f2
 printf 'Raspberry Pi 5 Model B Rev 1.1\0' > "$R/proc/device-tree/model"
 printf 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nVERSION_ID="13"\n' > "$R/etc/os-release"
 printf '[General]\n#ControllerMode = dual\n' > "$R/etc/bluetooth/main.conf"
@@ -62,27 +67,43 @@ X
 chmod +x "$S"/*
 export PINS="$REPO/deploy/pi5/pins.env"
 
-run(){ PATH="$S:$PATH" MOTIBEAM_ROOT="$R" REPO_URL="$REPO" MOTIBEAM_PIP="echo pip" bash "$REPO/deploy/pi5/install_pilot.sh" "$@"; }
+run(){ PATH="$S:$PATH" MOTIBEAM_ROOT="$R" REPO_URL="$REPO" MOTIBEAM_PIP="echo pip" bash "$REPO/deploy/pi5/install_pilot.sh" "$@" </dev/null; }
+refuse(){ local what="$1"; shift; if run "$@" >"$T/refuse.out" 2>&1; then echo "FAIL: installed despite $what"; exit 1; \
+  else echo "PASS refused: $what ($(grep -m1 -E 'REFUSED|required|must' "$T/refuse.out" | cut -c1-90))"; fi; }
+OK=(--wall-commit "$WALL" --beam baseline --confirm-fresh-card "$TOKEN")
 
-echo "== refusal: existing Bluetooth bond"
+echo "== refusals"
 mkdir -p "$R/var/lib/bluetooth/AA/11:22:33:44:55:66"
-if run --wall-commit "$WALL" >/dev/null 2>&1; then echo "FAIL: installed despite a bond"; exit 1; else echo "PASS refused"; fi
+refuse "an existing Bluetooth bond" "${OK[@]}"
 rm -rf "$R/var/lib/bluetooth/AA/11:22:33:44:55:66"
-echo "== refusal: original card marker"
 touch "$R/home/motibeam/pi5_thermal_log.csv"
-if run --wall-commit "$WALL" >/dev/null 2>&1; then echo "FAIL: installed on the original card"; exit 1; else echo "PASS refused"; fi
+refuse "an original-card marker" "${OK[@]}"
 rm "$R/home/motibeam/pi5_thermal_log.csv"
-echo "== refusal: not a Pi 5"
 printf 'Raspberry Pi 4 Model B Rev 1.5\0' > "$R/proc/device-tree/model"
-if run --wall-commit "$WALL" >/dev/null 2>&1; then echo "FAIL: installed on a Pi 4"; exit 1; else echo "PASS refused"; fi
+refuse "a Pi 4" "${OK[@]}"
 printf 'Raspberry Pi 5 Model B Rev 1.1\0' > "$R/proc/device-tree/model"
+touch -t 202604010000 "$R/etc/machine-id"
+refuse "a card first booted in April (no marker files)" "${OK[@]}"
+touch "$R/etc/machine-id"
+refuse "no fresh-card confirmation" --wall-commit "$WALL" --beam baseline
+refuse "a wrong fresh-card confirmation" --wall-commit "$WALL" --beam baseline --confirm-fresh-card FRESH-0000
+mkdir -p "$R/home/motibeam/old-project"
+refuse "a used home directory" "${OK[@]}"
+rmdir "$R/home/motibeam/old-project"
+refuse "no --beam choice" --wall-commit "$WALL" --confirm-fresh-card "$TOKEN"
+refuse "a branch name instead of a commit id" --wall-commit pilot01/pi5-install --beam baseline --confirm-fresh-card "$TOKEN"
+refuse "a commit other than the checkout's HEAD" --wall-commit "$(git -C "$REPO" rev-parse HEAD~1)" --beam baseline --confirm-fresh-card "$TOKEN"
+refuse "an interface the commit does not contain" "${OK[@]}" --interface accessibility
 
-echo "== install (native display, with audible)"
-run --wall-commit "$WALL" --with-audible > "$T/install.out" 2>&1 || { tail -30 "$T/install.out"; exit 1; }
-tail -3 "$T/install.out"
-echo "== second run (idempotent)"
-run --wall-commit "$WALL" > "$T/install2.out" 2>&1 || { tail -30 "$T/install2.out"; exit 1; }
-echo "== 720p run"
-run --wall-commit "$WALL" --display 720p > "$T/install3.out" 2>&1 || { tail -30 "$T/install3.out"; exit 1; }
+echo "== install (baseline build, native display, with audible)"
+run "${OK[@]}" --with-audible > "$T/install.out" 2>&1 || { tail -30 "$T/install.out"; exit 1; }
+grep -q "running the installer exported from reviewed commit $WALL" "$T/install.out" && echo "PASS ran from the reviewed-commit archive"
+tail -2 "$T/install.out"
+echo "== second run (residential build; idempotent)"
+run --wall-commit "$WALL" --beam residential --confirm-fresh-card "$TOKEN" > "$T/install2.out" 2>&1 || { tail -30 "$T/install2.out"; exit 1; }
+grep -q "887a3b4fa09f7f713585d62b3a096b05cade6ffb (residential)" "$R/opt/motibeam/VERSION" && echo "PASS residential build recorded"
+grep -q 'COUNT_LABELS' "$R/opt/motibeam/notification_bridge.py" && echo "PASS residential bridge installed"
+echo "== 720p run with RTC battery (baseline build)"
+run "${OK[@]}" --display 720p --rtc-battery > "$T/install3.out" 2>&1 || { tail -30 "$T/install3.out"; exit 1; }
 python3 "$HERE/check_pi5_sandbox.py" "$R" "$CALLS" "$WALL" "$REPO"
 echo "sandbox: $T"

@@ -1,11 +1,19 @@
 #!/bin/bash
 # MotiBeam Pilot 01 installer for a Raspberry Pi 5 on a FRESH microSD card.
 #
-#   sudo ./install_pilot.sh --wall-commit <SHA> [--display native|720p] [--with-audible]
-#                           [--no-verify]
+#   sudo ./install_pilot.sh --wall-commit <FULL_SHA> --beam baseline|residential
+#        [--interface spatial|accessibility] [--display native|720p] [--rtc-battery]
+#        [--with-audible] [--confirm-fresh-card FRESH-xxxx] [--no-verify]
 #
-# Run from a checkout of this repository (any commit; the installed code comes
-# from the pinned commits, exported with `git archive`, never from this checkout).
+# Reviewed revisions only: run from a CLEAN checkout whose HEAD is exactly
+# --wall-commit. The installer then re-runs itself from `git archive` of that
+# commit, so the installer, pins, templates, units and rules all come from the
+# reviewed commit, and the installed code comes from the pinned commits
+# (deploy/pi5/pins.env), never from a working tree.
+#
+# Fresh card: the installer needs POSITIVE evidence, not just missing markers:
+# the machine identity must be recent (first boot within --card-age-days, default
+# 14) and the operator must type the confirmation shown (card serial digits).
 #
 # What it does (each step is idempotent):
 #   1 preflight   refuses the original card, an existing Bluetooth bond, non-Pi 5,
@@ -42,6 +50,12 @@ UHOME=/home/$U
 DISPLAY_MODE=native
 WITH_AUDIBLE=0
 VERIFY=1
+BEAM_PROFILE=""
+INTERFACE=spatial
+RTC_BATTERY=0
+FRESH_TOKEN=""
+CARD_AGE_DAYS=14
+ORIG_ARGS=("$@")
 WALL="${WALL_COMMIT:-}"
 [ "$WALL" = "__SET_AT_RELEASE__" ] && WALL=""
 
@@ -51,11 +65,38 @@ while [ $# -gt 0 ]; do
     --display) DISPLAY_MODE="$2"; shift 2 ;;
     --with-audible) WITH_AUDIBLE=1; shift ;;
     --no-verify) VERIFY=0; shift ;;
+    --beam) BEAM_PROFILE="$2"; shift 2 ;;
+    --interface) INTERFACE="$2"; shift 2 ;;
+    --rtc-battery) RTC_BATTERY=1; shift ;;
+    --confirm-fresh-card) FRESH_TOKEN="$2"; shift 2 ;;
+    --card-age-days) CARD_AGE_DAYS="$2"; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
 case "$DISPLAY_MODE" in native|720p) ;; *) echo "--display native|720p" >&2; exit 2 ;; esac
-[ -n "$WALL" ] || { echo "--wall-commit <SHA> is required" >&2; exit 2; }
+[ -n "$WALL" ] || { echo "--wall-commit <FULL_SHA> is required" >&2; exit 2; }
+[[ "$WALL" =~ ^[0-9a-f]{40}$ ]] || { echo "--wall-commit must be a full 40-character commit id (no branch names)" >&2; exit 2; }
+case "$BEAM_PROFILE" in
+  baseline)    BEAM_COMMIT="$BEAM_BASELINE_COMMIT" ;;
+  residential) BEAM_COMMIT="$BEAM_RESIDENTIAL_COMMIT" ;;
+  *) echo "--beam baseline|residential is required (see docs/PILOT01_RELEASE_MANIFEST.md)" >&2; exit 2 ;;
+esac
+case "$INTERFACE" in spatial) WALL_PROGRAM=spatial_os.py ;; accessibility) WALL_PROGRAM=wall_accessibility.py ;;
+  *) echo "--interface spatial|accessibility" >&2; exit 2 ;; esac
+
+# Reviewed revision: re-run from an archive of the reviewed commit.
+if [ "${MOTIBEAM_FROM_ARCHIVE:-0}" != 1 ]; then
+  git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { echo "REFUSED: run from a git checkout" >&2; exit 1; }
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  [ "$head" = "$WALL" ] || { echo "REFUSED: checkout is at $head, not the reviewed commit $WALL (git checkout $WALL)" >&2; exit 1; }
+  dirty="$(git -C "$REPO" status --porcelain --untracked-files=no)"
+  [ -z "$dirty" ] || { echo "REFUSED: checkout has local modifications:" >&2; echo "$dirty" >&2; exit 1; }
+  STAGE="$(mktemp -d)"
+  git -C "$REPO" archive "$WALL" deploy/pi5 | tar -x -C "$STAGE"
+  echo "running the installer exported from reviewed commit $WALL"
+  exec env MOTIBEAM_FROM_ARCHIVE=1 MOTIBEAM_REVIEWED_REPO="$REPO" bash "$STAGE/deploy/pi5/install_pilot.sh" "${ORIG_ARGS[@]}"
+fi
+REPO="${MOTIBEAM_REVIEWED_REPO:?}"
 
 LOG="$R/var/log/motibeam-install.log"
 mkdir -p "$(dirname "$LOG")"
@@ -100,8 +141,25 @@ done
 bonds=$(find "$R/var/lib/bluetooth" -mindepth 2 -maxdepth 2 -type d 2>/dev/null \
         | grep -cE '/([0-9A-F]{2}:){5}[0-9A-F]{2}$' || true)
 [ "$bonds" -eq 0 ] || die "Bluetooth bonds already exist ($bonds). Pilot units start with none."
-git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "run from a git checkout of the repository"
-echo "    model: $model; wall commit: $WALL; beam commit: $BEAM_COMMIT; display: $DISPLAY_MODE" | tee -a "$LOG"
+# Positive fresh-card evidence. /etc/machine-id is generated at the first boot.
+[ -e "$R/etc/machine-id" ] || die "no /etc/machine-id"
+age_days=$(python3 -c 'import os,sys,time; print(int((time.time()-os.stat(sys.argv[1]).st_mtime)//86400))' "$R/etc/machine-id")
+[ "$age_days" -le "$CARD_AGE_DAYS" ] || die "first boot of this card was $age_days days ago (limit $CARD_AGE_DAYS). Install only on a freshly flashed card."
+SERIAL_FILE="$R/sys/block/mmcblk0/device/serial"
+[ -r "$SERIAL_FILE" ] || die "boot medium is not the microSD card (no $SERIAL_FILE)"
+serial="$(tr -d '\n' < "$SERIAL_FILE")"; serial="${serial#0x}"
+want_token="FRESH-${serial: -4}"
+size_gb=$(( $(cat "$R/sys/block/mmcblk0/size" 2>/dev/null || echo 0) * 512 / 1000000000 ))
+if ls -1qA "$R$UHOME" 2>/dev/null | grep -vqE '^\.(bashrc|bash_logout|profile|config|cache|local|pki|ssh|sudo_as_admin_successful|Xauthority|wget-hsts|lesshst|bash_history)$|^(Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|Bookshelf|install)$'; then
+  die "home directory has files beyond a fresh image; refusing (see docs/PI5_PILOT_INSTALL.md section 2)"
+fi
+echo "    card: ${size_gb} GB microSD, serial ending ${serial: -4}, first boot $age_days day(s) ago" | tee -a "$LOG"
+if [ -z "$FRESH_TOKEN" ] && [ -t 0 ]; then
+  echo "    Confirm this is the NEW card (the original card must be stored, untouched)."
+  printf '    Type %s to continue: ' "$want_token"; read -r FRESH_TOKEN
+fi
+[ "$FRESH_TOKEN" = "$want_token" ] || die "fresh-card confirmation missing or wrong (expected the token shown for this card)"
+echo "    model: $model; wall commit: $WALL; beam ($BEAM_PROFILE): $BEAM_COMMIT; interface: $INTERFACE; display: $DISPLAY_MODE" | tee -a "$LOG"
 
 # ------------------------------------------------------------------ 2 packages
 step "2 packages"
@@ -141,6 +199,7 @@ for d, _, fs in sorted(os.walk(root)):
         lines.append("%s %s" % (hashlib.sha256(open(p, "rb").read()).hexdigest(), os.path.relpath(p, root)))
 open(os.path.join(root, "RELEASE"), "w").write("\n".join(lines) + "\n")
 PY
+[ -f "$WALLDIR.new/$WALL_PROGRAM" ] || die "wall commit $WALL has no $WALL_PROGRAM (--interface $INTERFACE)"
 rm -rf "$WALLDIR"; mv "$WALLDIR.new" "$WALLDIR"
 git -C "$SRC" cat-file -e "$EVAL_COMMIT^{commit}" 2>/dev/null || die "commit $EVAL_COMMIT not found"
 for f in notification_bridge.py tools/health_snapshot.py; do
@@ -157,7 +216,18 @@ if [ "$WITH_AUDIBLE" = 1 ]; then
   git -C "$SRC" archive "$AUDIBLE_COMMIT" audible | tar -x -C "$R/opt/motibeam"
   echo "    audible package installed (inactive: audio_mode stays \"silent\")" | tee -a "$LOG"
 fi
-echo "wall $FULL beam $(git -C "$SRC" rev-parse "$BEAM_COMMIT") ancs $ANCS_COMMIT $(now)" > "$R/opt/motibeam/VERSION"
+BEAM_FULL="$(git -C "$SRC" rev-parse "$BEAM_COMMIT")"
+AUD_FULL="none"; [ "$WITH_AUDIBLE" = 1 ] && AUD_FULL="$(git -C "$SRC" rev-parse "$AUDIBLE_COMMIT")"
+EVAL_FULL="$(git -C "$SRC" rev-parse "$EVAL_COMMIT")"
+cat > "$R/opt/motibeam/VERSION" <<V
+wall $FULL
+beam $BEAM_FULL ($BEAM_PROFILE)
+ancs4linux $ANCS_COMMIT + deploy/notification-beam/ancs4linux-motibeam.patch from beam
+eval-tools $EVAL_FULL
+audible $AUD_FULL
+interface $INTERFACE ($WALL_PROGRAM)
+installed $(now)
+V
 chown -R root:root "$R/opt/motibeam" 2>/dev/null || true
 chmod -R u=rwX,go=rX "$R/opt/motibeam"
 
@@ -228,6 +298,8 @@ install -D -m644 "$HERE/systemd/motibeam-wall.service" "$R/etc/systemd/system/mo
 for d in 90-privacy.conf 91-pi5-audio.conf; do
   install -D -m644 "$HERE/systemd/motibeam-wall.service.d/$d" "$R/etc/systemd/system/motibeam-wall.service.d/$d"
 done
+printf '# Written by install_pilot.sh (--interface %s)\n[Service]\nEnvironment=MOTIBEAM_WALL_PROGRAM=%s\n' \
+  "$INTERFACE" "$WALL_PROGRAM" > "$R/etc/systemd/system/motibeam-wall.service.d/92-interface.conf"
 raspi-config nonint do_boot_behaviour B4   # desktop autologin (the wall draws on Xwayland :0)
 
 # ------------------------------------------------------------------ 8 config
@@ -255,6 +327,14 @@ CMD="$R/boot/firmware/cmdline.txt"
 cp -a "$CMD" "$BK/cmdline.txt"
 set_video "$CMD" "$DISPLAY_MODE"
 echo "    cmdline.txt backup: $BK/cmdline.txt (takes effect at the next boot)" | tee -a "$LOG"
+if [ "$RTC_BATTERY" = 1 ]; then
+  # Official Pi 5 RTC battery (rechargeable ML-2020 on J5): enable trickle charging.
+  # Never enable this with a non-rechargeable CR2032.
+  CFGTXT="$R/boot/firmware/config.txt"
+  cp -a "$CFGTXT" "$BK/config.txt"
+  grep -q '^dtparam=rtc_bbat_vchg=' "$CFGTXT" || printf '\n[all]\n# MotiBeam: Pi 5 RTC battery trickle charge (ML-2020 only)\ndtparam=rtc_bbat_vchg=3000000\n' >> "$CFGTXT"
+  echo "    RTC battery charging enabled (config.txt backup: $BK/config.txt)" | tee -a "$LOG"
+fi
 
 # ------------------------------------------------------------------ 11 start + verify
 step "11 start"
@@ -267,14 +347,41 @@ sleep 2
 systemctl restart ancs4linux-observer.service ancs4linux-advertising.service
 systemctl start motibeam-notif-health.timer
 systemctl restart motibeam-wall.service
+# Install record: what was installed, and the boot it was installed in, so the
+# post-reboot acceptance run can prove a reboot happened and nothing drifted.
+install -d -m755 "$R/var/lib/motibeam"
+python3 - "$R" "$CFG" <<PY
+import hashlib, json, sys, time
+root, cfg = sys.argv[1], sys.argv[2]
+def h(p):
+    try: return hashlib.sha256(open(p, "rb").read()).hexdigest()
+    except OSError: return None
+try: boot = open(root + "/proc/sys/kernel/random/boot_id").read().strip()
+except OSError: boot = None
+rec = {"installed": time.time(), "boot_id": boot, "wall": "$FULL", "beam": "$BEAM_FULL",
+       "beam_profile": "$BEAM_PROFILE", "ancs4linux": "$ANCS_COMMIT", "eval_tools": "$EVAL_FULL",
+       "audible": "$AUD_FULL", "interface": "$INTERFACE", "display": "$DISPLAY_MODE",
+       "rtc_battery": $RTC_BATTERY == 1, "config_sha256": h(cfg),
+       "units_sha256": {u: h(root + "/etc/systemd/system/" + u) for u in (
+           "motibeam-wall.service", "motibeam-wall.service.d/90-privacy.conf",
+           "motibeam-wall.service.d/91-pi5-audio.conf", "motibeam-wall.service.d/92-interface.conf",
+           "motibeam-notification-bridge.service")}}
+open(root + "/var/lib/motibeam/install-record.json", "w").write(json.dumps(rec, indent=1) + "\n")
+PY
+chmod 644 "$R/var/lib/motibeam/install-record.json"
 if [ "$VERIFY" = 1 ] && [ -z "$R" ]; then
   sleep 15
   step "verify"
   rc=0
-  python3 -I /opt/motibeam/wall/tools/pilot_verify.py --display "$DISPLAY_MODE" | tee -a "$LOG" || rc=$?
+  vflags="--display $DISPLAY_MODE"; [ "$RTC_BATTERY" = 1 ] && vflags="$vflags --expect-rtc-battery"
+  [ "$WITH_AUDIBLE" = 1 ] && vflags="$vflags --allow-audible"
+  # Before the reboot the cooler and RTC charging are checked too; the binding
+  # acceptance run is the one after the reboot (--post-reboot).
+  python3 -I /opt/motibeam/wall/tools/pilot_verify.py $vflags | tee -a "$LOG" || rc=$?
   python3 -I /opt/motibeam/wall/tools/device_audit.py --repo /opt/motibeam/wall --expect-commit "$FULL" \
     --unit motibeam-wall.service | tee -a "$LOG" || rc=$?
-  [ "$rc" -eq 0 ] && echo "INSTALL OK" | tee -a "$LOG" || echo "INSTALL FINISHED WITH FAIL LINES (rc=$rc)" | tee -a "$LOG"
+  [ "$rc" -eq 0 ] && echo "INSTALL OK - now reboot and run: sudo python3 -I /opt/motibeam/wall/tools/pilot_verify.py --post-reboot $vflags" | tee -a "$LOG" \
+    || echo "INSTALL FINISHED WITH FAIL LINES (rc=$rc)" | tee -a "$LOG"
   exit "$rc"
 fi
 echo "INSTALL STEPS DONE (verification skipped)" | tee -a "$LOG"

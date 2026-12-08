@@ -10,7 +10,7 @@
     "software update",
     "system"
   ],
-  "privacy_mode": "title",
+  "privacy_mode": "count",
   "max_preview_chars": 120,
   "card_seconds": 12,
   "dashboard_enabled": true,

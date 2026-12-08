@@ -1,0 +1,139 @@
+"""Unit tests for the mandatory acceptance checks in tools/pilot_verify.py.
+
+    python3 -m unittest tests.test_pilot_verify
+
+Synthetic files in a temporary directory only; no system command is run (sh()
+is replaced) and nothing on this machine is read.
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import pilot_verify as pv  # noqa: E402
+
+PILOT_CFG = os.path.join(ROOT, "deploy", "pi5", "config", "notification_beam.pilot.json")
+GOOD_ENV = ("MOTIBEAM_VOICE_INPUT_ENABLED=false MOTIBEAM_PRESENCE_ENABLED=false MOTIBEAM_WEATHER_ENABLED=false "
+            "PYTHONNOUSERSITE=1 MOTIBEAM_AUDIO_DEVICE=default")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        pv.results.clear()
+        pv.CONFIG = os.path.join(self.d, "cfg.json")
+        pv.STATE = self.d
+        pv.SPOOL = os.path.join(self.d, "queue.json")
+        pv.sh = lambda cmd, user=False, timeout=20: (GOOD_ENV, 0)
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def write_cfg(self, **kw):
+        c = json.load(open(PILOT_CFG))
+        for k, v in kw.items():
+            if v is None:
+                c.pop(k, None)
+            else:
+                c[k] = v
+        with open(pv.CONFIG, "w") as f:
+            json.dump(c, f)
+        os.chmod(pv.CONFIG, 0o600)
+
+    def fails(self):
+        return [r["check"] for r in pv.results if r["level"] == "FAIL"]
+
+
+class Config(Base):
+    def test_shipped_pilot_config_passes(self):
+        self.write_cfg()
+        pv.check_config()
+        self.assertEqual(self.fails(), [])
+
+    def test_privacy_must_be_explicit_counts(self):
+        for k, v in (("privacy_mode", "title"), ("privacy_mode", "full"), ("privacy_mode", None),
+                     ("dashboard_privacy", "names"), ("dashboard_privacy", None)):
+            pv.results.clear()
+            self.write_cfg(**{k: v})
+            pv.check_config()
+            self.assertTrue(self.fails(), "%s=%s must FAIL" % (k, v))
+
+    def test_features_and_audible(self):
+        for k, v in (("voice_input_enabled", True), ("presence_enabled", True),
+                     ("circlebeam_v2_enabled", True), ("audio_mode", "announce"), ("dashboard_enabled", False)):
+            pv.results.clear()
+            self.write_cfg(**{k: v})
+            pv.check_config()
+            self.assertTrue(self.fails(), "%s=%s must FAIL" % (k, v))
+        pv.results.clear()
+        self.write_cfg(audio_mode="announce")
+        pv.check_config(allow_audible=True)
+        self.assertEqual(self.fails(), [])
+
+    def test_config_must_be_owner_only(self):
+        self.write_cfg()
+        os.chmod(pv.CONFIG, 0o644)
+        pv.check_config()
+        self.assertIn("config owner-only", self.fails())
+
+
+class DataOnDisk(Base):
+    def dash(self, privacy="count", sender=None):
+        with open(os.path.join(self.d, "dashboard_state.json"), "w") as f:
+            json.dump({"privacy": privacy, "items": [{"kind": "message", "sender": sender}]}, f)
+
+    def spool(self, *entries):
+        with open(pv.SPOOL, "w") as f:
+            json.dump(list(entries), f)
+
+    def test_generic_cards_pass(self):
+        self.dash()
+        self.spool({"app": "Phone", "title": "Missed call", "body": ""},
+                   {"app": "Messages", "title": "Messages", "body": "1 notification"})
+        pv.check_data_privacy()
+        self.assertEqual(self.fails(), [])
+
+    def test_names_or_text_fail(self):
+        self.dash(sender="Someone")
+        self.spool({"app": "Messages", "title": "Someone", "body": ""})
+        pv.check_data_privacy()
+        self.assertEqual(len(self.fails()), 2)
+        pv.results.clear()
+        self.dash()
+        self.spool({"app": "Messages", "title": "New message", "body": "private words"})
+        pv.check_data_privacy()
+        self.assertEqual(self.fails(), ["wall cards hold no names or text"])
+
+    def test_nothing_printed_from_content(self):
+        self.dash(sender="Someone")
+        self.spool({"app": "Messages", "title": "Someone", "body": "private words"})
+        pv.check_data_privacy()
+        blob = json.dumps(pv.results)
+        self.assertNotIn("Someone", blob)
+        self.assertNotIn("private words", blob)
+
+
+class Isolation(Base):
+    def test_second_phone_event_fails(self):
+        with open(os.path.join(self.d, "delivery_metrics.jsonl"), "w") as f:
+            f.write(json.dumps({"event": "multiple_devices", "devices": ["a", "b"]}) + "\n")
+        pv.sh = lambda cmd, user=False, timeout=20: ("Pairable: no\nDiscoverable: no\n", 0)
+        pv.active = lambda u: True
+        pv.bt_addr = lambda: None
+        pv.check_bluetooth(None)
+        self.assertIn("no second phone delivering notifications", self.fails())
+
+    def test_pairable_fails(self):
+        pv.sh = lambda cmd, user=False, timeout=20: ("Pairable: yes\nDiscoverable: no\n", 0)
+        pv.active = lambda u: True
+        pv.bt_addr = lambda: None
+        pv.check_bluetooth(None)
+        self.assertIn("not pairable outside a pairing session", self.fails())
+
+
+if __name__ == "__main__":
+    unittest.main()

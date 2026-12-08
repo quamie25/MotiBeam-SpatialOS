@@ -39,7 +39,7 @@ ok("output:analog-stereo" in open(wp + "80-motibeam-s330-output-only.conf").read
 ok(os.path.exists(wp + "90-motibeam-no-bt-audio.conf"), "WirePlumber: Bluetooth audio off")
 cfg = json.load(open(R + "/home/motibeam/.config/motibeam/notification_beam.json"))
 ok(all(cfg[k] is False for k in ("voice_input_enabled", "presence_enabled", "weather_enabled", "circlebeam_v2_enabled")), "config: voice/presence/weather/CircleBeam v2 off")
-ok(cfg["dashboard_enabled"] is True and cfg["dashboard_privacy"] == "count" and cfg["privacy_mode"] == "title" and cfg["audio_mode"] == "silent", "config: accessibility dashboard on, titles only, audible silent")
+ok(cfg["dashboard_enabled"] is True and cfg["dashboard_privacy"] == "count" and cfg["privacy_mode"] == "count" and cfg["audio_mode"] == "silent", "config: accessibility dashboard on, cards and dashboard counts only, audible silent")
 ok(oct(os.stat(R + "/home/motibeam/.config/motibeam/notification_beam.json").st_mode & 0o777) == "0o600", "config owner-only")
 for svc in ("wayvnc.service", "rpcbind.service", "cups.service", "ModemManager.service"):
     ok(re.search(r"sudo systemctl disable --now .*%s" % re.escape(svc), calls) is not None, "network service off: " + svc)
@@ -50,5 +50,13 @@ ok("raspi-config nonint do_boot_behaviour B4" in calls, "desktop autologin set")
 ok("bluetooth/AA" not in calls, "no bond touched")
 for bad in ("/home/motibeam/.ssh", "/var/lib/bluetooth/AA/"):
     ok(not any(os.path.exists(R + bad + x) for x in ("authorized_keys", "")) or bad.endswith("AA/"), "nothing copied into " + bad)
+v = open(R + "/opt/motibeam/VERSION").read()
+ok("5ff110d31d45ee0e47dc162d4ac2dd0ffa089f56 (baseline)" in v and full in v and "a428bbd5" in v, "VERSION lists full commit ids (wall, beam profile, ancs4linux)")
+ok("Environment=MOTIBEAM_WALL_PROGRAM=spatial_os.py" in open(u + "motibeam-wall.service.d/92-interface.conf").read(), "interface drop-in: spatial")
+ok('"$$MOTIBEAM_WALL_PROGRAM"' in open(u + "motibeam-wall.service").read(), "wall unit starts the selected program")
+ok(open(R + "/boot/firmware/config.txt").read().count("dtparam=rtc_bbat_vchg=3000000") == 1, "RTC battery charging enabled once")
+rec = json.load(open(R + "/var/lib/motibeam/install-record.json"))
+ok(rec["boot_id"] and rec["config_sha256"] and rec["wall"] == full and rec["beam_profile"] == "baseline" and rec["rtc_battery"] is True
+   and all(rec["units_sha256"].values()), "install record: boot id, config and unit hashes, commits")
 print("\n%d FAIL" % len(fails))
 sys.exit(1 if fails else 0)
