@@ -660,6 +660,7 @@ class Bridge:
                 detail_categories=d.get("detail_categories"))
             metric("sync_complete", complete=complete, forced=d.get("forced"),
                    replayed=d.get("replayed"), detailed=d.get("detailed"),
+                   replay_duplicates=d.get("replay_duplicates"),
                    undetailed=sum(len(v) for v in (und or {}).values()) if und is not None else None,
                    missing_details=d.get("missing_details"),
                    replay_s=d.get("duration_s"), fetch_s=d.get("fetch_s"),

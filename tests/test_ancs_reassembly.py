@@ -317,5 +317,18 @@ class ReassemblyTests(unittest.TestCase):
         self.assertIsNone(d.communicator)
 
 
+    def test_second_replay_burst_not_refetched(self):
+        self.dev.communicator = self.c
+        self.feed_ns(ns_event(95, flags=0x04, cat=4))
+        self.feed_ns(ns_event(96, flags=0x04, cat=6))
+        self.feed_ds(notif_reply(95, "com.apple.MobileSMS", "A", "a"))
+        self.feed_ns(ns_event(95, flags=0x04, cat=4))   # second burst
+        self.feed_ns(ns_event(96, flags=0x04, cat=6))
+        self.assertEqual(len(self.dev.control_point.written), 1)
+        self.assertFalse(self._settle())
+        st = self.dev.server.sync[-1]
+        self.assertEqual((st["replayed"], st["replay_duplicates"]), (2, 2))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

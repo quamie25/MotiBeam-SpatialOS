@@ -320,7 +320,7 @@ index 08e7f8c..e09fa4e 100644
              log.warn(
                  f"Failed to start subscribe to notifications (is phone paired?): {e}"
 diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
-index 3e99676..5efe383 100644
+index 3e99676..7a4f2d3 100644
 --- a/ancs4linux/observer/device_comm.py
 +++ b/ancs4linux/observer/device_comm.py
 @@ -1,6 +1,12 @@
@@ -336,7 +336,7 @@ index 3e99676..5efe383 100644
  from ancs4linux.common.apis import ShowNotificationData
  from ancs4linux.common.dbus import Variant
  from ancs4linux.observer.ancs.builders import (
-@@ -20,13 +26,47 @@ if TYPE_CHECKING:
+@@ -20,13 +26,48 @@ if TYPE_CHECKING:
      from ancs4linux.observer.device import MobileDevice
  
  
@@ -381,10 +381,11 @@ index 3e99676..5efe383 100644
 +        # MotiBeam V0.2.1: replay items counted without a details request
 +        self.undetailed: Dict[int, int] = dict()  # uid -> category
 +        self.cancelled = False
++        self.replay_dupes = 0
  
      def attach(self) -> None:
          assert self.device.notification_source and self.device.data_source
-@@ -34,6 +74,13 @@ class DeviceCommunicator:
+@@ -34,6 +75,13 @@ class DeviceCommunicator:
          self.device.notification_source.PropertiesChanged.connect(self.on_ns_change)
          self.device.data_source.PropertiesChanged.disconnect()
          self.device.data_source.PropertiesChanged.connect(self.on_ds_change)
@@ -398,12 +399,17 @@ index 3e99676..5efe383 100644
  
      def on_ns_change(
          self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
-@@ -44,19 +91,185 @@ class DeviceCommunicator:
+@@ -44,19 +92,190 @@ class DeviceCommunicator:
          notification = Notification.parse(changes["Value"].unpack())
          if notification.type == EventID.NotificationAdded and notification.is_fresh():
              self.ask_for_notification_details(notification)
 +        elif notification.type == EventID.NotificationAdded:  # MotiBeam replay
 +            self.sync_last = time.monotonic()
++            if notification.id in self.sync_seen:
++                self.replay_dupes += 1
++                if notification.id in self.undetailed:
++                    self.undetailed[notification.id] = notification.category
++                return  # already replayed this session (second replay burst)
 +            self.sync_seen.add(notification.id)
 +            if notification.category in self.REPLAY_DETAIL_CATEGORIES:
 +                self.sync_waiting.add(notification.id)
@@ -589,7 +595,7 @@ index 3e99676..5efe383 100644
  
      def on_ds_change(
          self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
-@@ -64,11 +277,35 @@ class DeviceCommunicator:
+@@ -64,11 +283,35 @@ class DeviceCommunicator:
          if interface != "org.bluez.GattCharacteristic1" or "Value" not in changes:
              return
  
@@ -630,7 +636,7 @@ index 3e99676..5efe383 100644
  
      def on_notification_attributes(self, attrs: NotificationAttributes) -> None:
          assert self.device.name
-@@ -83,8 +320,13 @@ class DeviceCommunicator:
+@@ -83,8 +326,13 @@ class DeviceCommunicator:
                  body=attrs.message,
                  positive_action=attrs.positive_action,
                  negative_action=attrs.negative_action,
@@ -644,7 +650,7 @@ index 3e99676..5efe383 100644
          self.process_queue()
  
      def on_app_attributes(self, attrs: AppAttributes) -> None:
-@@ -99,14 +341,17 @@ class DeviceCommunicator:
+@@ -99,14 +347,17 @@ class DeviceCommunicator:
      def ask_for_app_name(self, app_id: str) -> None:
          self.awaiting_app_names.add(app_id)
          msg = GetAppAttributes(app_id=app_id)
@@ -664,7 +670,7 @@ index 3e99676..5efe383 100644
              elif data.app_id in self.known_app_names:
                  data.app_name = self.known_app_names[data.app_id]
                  self.device.server.emit_show_notification(data)
-@@ -117,6 +362,49 @@ class DeviceCommunicator:
+@@ -117,6 +368,50 @@ class DeviceCommunicator:
                  unprocessed.append(data)
          self.notification_queue = unprocessed
  
@@ -697,6 +703,7 @@ index 3e99676..5efe383 100644
 +                "requests": dict(self.req_stats),
 +                "ids": sorted((self.id + u) % UINT_MAX for u in self.sync_seen),
 +                "detailed": len(self.sync_seen) - len(self.undetailed),
++                "replay_duplicates": self.replay_dupes,
 +                "undetailed": self._undetailed_by_category(),
 +                "detail_categories": sorted(self.REPLAY_DETAIL_CATEGORIES),
 +            }
