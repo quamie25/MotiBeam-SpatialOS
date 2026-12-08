@@ -183,6 +183,19 @@ def audit_network():
         if not loopback:
             lvl = "WARN" if name in ("python3", "wayvnc", "rpcbind", "x11vnc", "vncserver") or local.endswith(":5555") else "INFO"
             out(lvl, "listening on network", "%s %s (%s)" % (f[0], local, name))
+    try:
+        cfg = json.load(open(HOME + "/.config/motibeam/notification_beam.json"))
+    except Exception:
+        cfg = {}
+    presence_on = cfg.get("presence_enabled") is True
+    cb_listen = [l.split()[4] for l in lines if len(l.split()) > 4 and l.split()[4].endswith(":5555")]
+    cb_conn = [l.split()[-1] for l in sh("ss -tnH state established").splitlines()
+               if l.split() and (l.split()[-1].endswith(":5555") or l.split()[-2].endswith(":5555"))]
+    if presence_on:
+        out("INFO", "CircleBeam presence enabled in config", "listen=%s conn=%s" % (cb_listen, cb_conn))
+    else:
+        out("FAIL" if cb_listen else "PASS", "no CircleBeam listener on port 5555", ", ".join(cb_listen) or "none")
+        out("FAIL" if cb_conn else "PASS", "no CircleBeam connection (port 5555)", ", ".join(cb_conn) or "none")
     est = set()
     for l in sh("ss -tnH state established").splitlines():
         f = l.split()
@@ -197,12 +210,15 @@ def audit_switches(repo):
         cfg = json.load(open(cfgp))
     except Exception:
         cfg = {}
-    for key in ("voice_input_enabled", "presence_enabled"):
+    for key in ("voice_input_enabled", "presence_enabled", "weather_enabled"):
         v = cfg.get(key, "(absent = off)")
         out("PASS" if v is not True else "WARN", "config %s" % key, str(v))
     env = service_env("motibeam.service")
-    for k in ("MOTIBEAM_VOICE_INPUT_ENABLED", "MOTIBEAM_PRESENCE_ENABLED", "PYTHONNOUSERSITE"):
-        out("INFO", "wall service env %s" % k, env.get(k, "(unset)"))
+    want = {"MOTIBEAM_VOICE_INPUT_ENABLED": "false", "MOTIBEAM_PRESENCE_ENABLED": "false",
+            "MOTIBEAM_WEATHER_ENABLED": "false", "PYTHONNOUSERSITE": "1"}
+    for k, v in want.items():
+        got = env.get(k, "(unset)")
+        out("PASS" if got == v else "WARN", "wall service env %s" % k, got)
 
 
 def audit_transcripts():

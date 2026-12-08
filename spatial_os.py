@@ -60,9 +60,12 @@ try:
     _switches = _load_repo_module("voice_input")
     VOICE_ENABLED = _switches.voice_input_enabled()[0]
     PRESENCE_ENABLED = _switches.presence_enabled()[0]
+    # External weather requests (wttr.in / OpenWeather) send the town name and
+    # the household's public IP to a third party: off unless enabled.
+    WEATHER_ENABLED = _switches.switch_enabled("weather_enabled", "MOTIBEAM_WEATHER_ENABLED")[0]
 except Exception as _e:
-    print(f"[Privacy] switch module unavailable ({type(_e).__name__}); voice and presence off")
-    VOICE_ENABLED = PRESENCE_ENABLED = False
+    print(f"[Privacy] switch module unavailable ({type(_e).__name__}); voice, presence and weather off")
+    VOICE_ENABLED = PRESENCE_ENABLED = WEATHER_ENABLED = False
 PresenceNode = None
 if PRESENCE_ENABLED:
     try:
@@ -122,6 +125,8 @@ def fetch_weather(api_key=None, city="Houston,US"):
     Fetch current weather from OpenWeather API.
     Returns weather description or None if unavailable.
     """
+    if not WEATHER_ENABLED:
+        return None
     if not api_key:
         api_key = os.getenv('OPENWEATHER_API_KEY')
 
@@ -260,8 +265,7 @@ class MotiBeamOS:
     def __init__(self, width=SCREEN_WIDTH, height=SCREEN_HEIGHT):
         self.screen = init_display(width, height)
         try:
-            from notification_cards import NotificationCards
-            self.notification_cards = NotificationCards()
+            self.notification_cards = _load_repo_module("notification_cards").NotificationCards()
         except Exception as _e:
             self.notification_cards = None
             print(f"[notif] card hook disabled: {_e}", flush=True)
@@ -851,6 +855,10 @@ class MotiBeamOS:
     def _fetch_weather(self):
         """Fetch weather for Cypress TX in background thread"""
         import threading, time as _t2
+        if not WEATHER_ENABLED:
+            self._weather_text = ""
+            self._weather_last = _t2.time()
+            return
         def _do_fetch():
             try:
                 import urllib.request
@@ -879,13 +887,14 @@ class MotiBeamOS:
 
         parts = []
 
-        # Weather
-        parts.append(self._weather_text)
+        # Weather (omitted when external weather requests are disabled)
+        if self._weather_text:
+            parts.append(self._weather_text)
 
-        # CircleBeam status
+        # CircleBeam status (omitted when the presence link is disabled)
         if getattr(self, 'presence', None):
             parts.append("CircleBeam: Connected")
-        else:
+        elif PRESENCE_ENABLED:
             parts.append("CircleBeam: Standby")
 
         # Home mode

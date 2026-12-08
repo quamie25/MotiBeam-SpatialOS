@@ -346,6 +346,15 @@ class PresenceSwitch(unittest.TestCase):
         p = cfg_file(d, {"presence_enabled": True})
         self.assertFalse(voice_input.presence_enabled(p, {voice_input.PRESENCE_ENV_VAR: "false"})[0])
 
+    def test_weather_default_off_only_true_on(self):
+        d = tempfile.mkdtemp()
+        f = lambda data, env=None: voice_input.switch_enabled(
+            "weather_enabled", "MOTIBEAM_WEATHER_ENABLED", cfg_file(d, data), env or {})[0]
+        self.assertFalse(f({}))
+        self.assertFalse(f({"weather_enabled": "yes"}))
+        self.assertTrue(f({"weather_enabled": True}))
+        self.assertFalse(f({"weather_enabled": True}, {"MOTIBEAM_WEATHER_ENABLED": "false"}))
+
     def test_static_no_home_path_and_no_plain_local_imports(self):
         with open(os.path.join(ROOT, "spatial_os.py")) as f:
             src = f.read()
@@ -354,7 +363,7 @@ class PresenceSwitch(unittest.TestCase):
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 mods = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
-                self.assertFalse({"voice_input", "presence_node"} & set(mods),
+                self.assertFalse({"voice_input", "presence_node", "notification_cards"} & set(mods),
                                  "plain import of a privacy-switched module at line %d" % node.lineno)
 
 
