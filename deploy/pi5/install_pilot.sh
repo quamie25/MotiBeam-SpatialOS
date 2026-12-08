@@ -150,7 +150,9 @@ SERIAL_FILE="$R/sys/block/mmcblk0/device/serial"
 serial="$(tr -d '\n' < "$SERIAL_FILE")"; serial="${serial#0x}"
 want_token="FRESH-${serial: -4}"
 size_gb=$(( $(cat "$R/sys/block/mmcblk0/size" 2>/dev/null || echo 0) * 512 / 1000000000 ))
-if ls -1qA "$R$UHOME" 2>/dev/null | grep -vqE '^\.(bashrc|bash_logout|profile|config|cache|local|pki|ssh|sudo_as_admin_successful|Xauthority|wget-hsts|lesshst|bash_history)$|^(Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|Bookshelf|install)$'; then
+# A re-run on a card this installer already set up (install record present) may
+# find ~/backups and ~/install; a card never installed must look freshly flashed.
+if [ ! -e "$R/var/lib/motibeam/install-record.json" ] && ls -1qA "$R$UHOME" 2>/dev/null | grep -vqE '^\.(bashrc|bash_logout|profile|config|cache|local|pki|ssh|sudo_as_admin_successful|Xauthority|wget-hsts|lesshst|bash_history)$|^(Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|Bookshelf|install)$'; then
   die "home directory has files beyond a fresh image; refusing (see docs/PI5_PILOT_INSTALL.md section 2)"
 fi
 echo "    card: ${size_gb} GB microSD, serial ending ${serial: -4}, first boot $age_days day(s) ago" | tee -a "$LOG"
