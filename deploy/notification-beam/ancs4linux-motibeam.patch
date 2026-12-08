@@ -182,7 +182,7 @@ index d6e99a1..1cc2c70 100644
  
  
 diff --git a/ancs4linux/observer/device.py b/ancs4linux/observer/device.py
-index 08e7f8c..e09fa4e 100644
+index 08e7f8c..0a914ca 100644
 --- a/ancs4linux/observer/device.py
 +++ b/ancs4linux/observer/device.py
 @@ -1,4 +1,7 @@
@@ -280,7 +280,7 @@ index 08e7f8c..e09fa4e 100644
      def set_name(self, name: str) -> None:
          # No self.unsubscribe(): name change is innocent
          self.name = name
-@@ -60,15 +134,19 @@ class MobileDevice:
+@@ -60,39 +134,67 @@ class MobileDevice:
          for source in (self.notification_source, self.data_source):
              if source is not None:
                  source.PropertiesChanged.disconnect()
@@ -301,7 +301,40 @@ index 08e7f8c..e09fa4e 100644
              and self.name
              and self.notification_source
              and self.control_point
-@@ -93,6 +171,17 @@ class MobileDevice:
+             and self.data_source
+             and not self.communicator
++            and not getattr(self, "subscribe_pending", False)
+         ):
+             return
+ 
+         log.info("Asking for notifications...")
++        self.subscribe_pending = True  # MotiBeam: one restarter at a time
++
++        def done(ok: bool) -> None:
++            self.subscribe_pending = False
++            if ok:
++                log.info("Asking for notifications: success.")
++            else:
++                log.error("Failed to subscribe to notifications.")
++
+         TaskRestarter(
+             120,
+             1,
+             self.try_asking,
+-            lambda: log.info("Asking for notifications: success."),
+-            lambda: log.error("Failed to subscribe to notifications."),
++            lambda: done(True),
++            lambda: done(False),
+         ).try_running_bg()
+ 
+     def try_asking(self) -> bool:
+-        assert self.notification_source and self.control_point and self.data_source
++        if self.communicator is not None:
++            return True  # MotiBeam: already subscribed by an earlier attempt
++        if not (self.notification_source and self.control_point and self.data_source):
++            return False  # proxies gone (disconnected): retry
+         try:
+             # FIXME: blocking here (e.g. due to device not responding) can lock our program.
              # Timeouts (timeout=1000 [ms]) do not work.
              self.data_source.StartNotify()
              self.notification_source.StartNotify()
@@ -320,7 +353,7 @@ index 08e7f8c..e09fa4e 100644
              log.warn(
                  f"Failed to start subscribe to notifications (is phone paired?): {e}"
 diff --git a/ancs4linux/observer/device_comm.py b/ancs4linux/observer/device_comm.py
-index 3e99676..7a4f2d3 100644
+index 3e99676..fed7967 100644
 --- a/ancs4linux/observer/device_comm.py
 +++ b/ancs4linux/observer/device_comm.py
 @@ -1,6 +1,12 @@
@@ -336,7 +369,7 @@ index 3e99676..7a4f2d3 100644
  from ancs4linux.common.apis import ShowNotificationData
  from ancs4linux.common.dbus import Variant
  from ancs4linux.observer.ancs.builders import (
-@@ -20,13 +26,48 @@ if TYPE_CHECKING:
+@@ -20,13 +26,49 @@ if TYPE_CHECKING:
      from ancs4linux.observer.device import MobileDevice
  
  
@@ -382,10 +415,11 @@ index 3e99676..7a4f2d3 100644
 +        self.undetailed: Dict[int, int] = dict()  # uid -> category
 +        self.cancelled = False
 +        self.replay_dupes = 0
++        self.removed_uids: Set[int] = set()
  
      def attach(self) -> None:
          assert self.device.notification_source and self.device.data_source
-@@ -34,6 +75,13 @@ class DeviceCommunicator:
+@@ -34,6 +76,13 @@ class DeviceCommunicator:
          self.device.notification_source.PropertiesChanged.connect(self.on_ns_change)
          self.device.data_source.PropertiesChanged.disconnect()
          self.device.data_source.PropertiesChanged.connect(self.on_ds_change)
@@ -399,7 +433,7 @@ index 3e99676..7a4f2d3 100644
  
      def on_ns_change(
          self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
-@@ -44,19 +92,190 @@ class DeviceCommunicator:
+@@ -44,19 +93,201 @@ class DeviceCommunicator:
          notification = Notification.parse(changes["Value"].unpack())
          if notification.type == EventID.NotificationAdded and notification.is_fresh():
              self.ask_for_notification_details(notification)
@@ -431,6 +465,13 @@ index 3e99676..7a4f2d3 100644
 +                self.replay_q = collections.deque(
 +                    r for r in self.replay_q if r[1] != notification.id
 +                )
++                self.fresh_q = collections.deque(
++                    r for r in self.fresh_q
++                    if not (r[0] == "notif" and r[1] == notification.id)
++                )
++                self.removed_uids.add(notification.id)
++                if len(self.removed_uids) > 200:
++                    self.removed_uids.clear()
 +                self.device.server.emit_dismiss_notification(
 +                    (self.id + notification.id) % UINT_MAX
 +                )
@@ -537,6 +578,10 @@ index 3e99676..7a4f2d3 100644
 +            return
 +        kind, key, msg, _, attempts = self.in_flight
 +        self.in_flight = None
++        if kind == "notif" and key in self.removed_uids:
++            self.sync_waiting.discard(key)  # gone from the phone: nothing to fetch
++            GLib.idle_add(lambda: (self._pump(), False)[1])
++            return
 +        if attempts < 1:
 +            self.req_stats["retried"] += 1
 +            q = self.fresh_q if kind == "app" or key not in self.sync_waiting else self.replay_q
@@ -595,7 +640,7 @@ index 3e99676..7a4f2d3 100644
  
      def on_ds_change(
          self, interface: str, changes: Dict[str, Variant], invalidated: List[str]
-@@ -64,11 +283,35 @@ class DeviceCommunicator:
+@@ -64,11 +295,35 @@ class DeviceCommunicator:
          if interface != "org.bluez.GattCharacteristic1" or "Value" not in changes:
              return
  
@@ -636,7 +681,7 @@ index 3e99676..7a4f2d3 100644
  
      def on_notification_attributes(self, attrs: NotificationAttributes) -> None:
          assert self.device.name
-@@ -83,8 +326,13 @@ class DeviceCommunicator:
+@@ -83,8 +338,13 @@ class DeviceCommunicator:
                  body=attrs.message,
                  positive_action=attrs.positive_action,
                  negative_action=attrs.negative_action,
@@ -650,7 +695,7 @@ index 3e99676..7a4f2d3 100644
          self.process_queue()
  
      def on_app_attributes(self, attrs: AppAttributes) -> None:
-@@ -99,14 +347,17 @@ class DeviceCommunicator:
+@@ -99,14 +359,17 @@ class DeviceCommunicator:
      def ask_for_app_name(self, app_id: str) -> None:
          self.awaiting_app_names.add(app_id)
          msg = GetAppAttributes(app_id=app_id)
@@ -670,7 +715,7 @@ index 3e99676..7a4f2d3 100644
              elif data.app_id in self.known_app_names:
                  data.app_name = self.known_app_names[data.app_id]
                  self.device.server.emit_show_notification(data)
-@@ -117,6 +368,50 @@ class DeviceCommunicator:
+@@ -117,6 +380,50 @@ class DeviceCommunicator:
                  unprocessed.append(data)
          self.notification_queue = unprocessed
  

@@ -160,9 +160,34 @@ def main():
     w("- Syncs started/completed/aborted: %d/%d/%d. Complete (all details fetched): %d. Incomplete: %d." % (
         ev["sync_started"], len(S), len(A), sum(1 for r in S if r.get("complete")),
         sum(1 for r in S if not r.get("complete"))))
-    started = ev["sync_started"]
-    w("- Resync success rate (complete / started): %s" % (
-        "%.0f%%" % (100.0 * sum(1 for r in S if r.get("complete")) / started) if started else "n/a"))
+    # Outcome of each sync attempt: starts < 5 s apart are one attempt (the
+    # observer re-subscribed in a burst); an attempt cut off by a service
+    # restart (deploy / reboot) is counted separately, not as a failure.
+    attempts, cur = [], None
+    for r in M:
+        e = r["event"]
+        if e == "sync_started":
+            if cur and cur["outcome"] is None and r["t"] - cur["last"] < 5:
+                cur["last"] = r["t"]
+                continue
+            if cur and cur["outcome"] is None:
+                cur["outcome"] = "superseded"
+            cur = {"t": r["t"], "last": r["t"], "outcome": None}
+            attempts.append(cur)
+        elif cur and cur["outcome"] is None:
+            if e == "sync_complete":
+                cur["outcome"] = "complete" if r.get("complete") else "incomplete"
+            elif e == "sync_aborted":
+                cur["outcome"] = "aborted"
+            elif e in ("observer_down", "bridge_start"):
+                cur["outcome"] = "service_restart"
+            elif e == "bt_disconnected":
+                cur["outcome"] = "link_drop"
+    oc = Counter(a["outcome"] or "in_progress" for a in attempts)
+    counted = sum(v for k, v in oc.items() if k not in ("service_restart", "in_progress"))
+    w("- Sync attempts by outcome: %s" % dict(oc))
+    w("- Resync success rate (complete / attempts not cut by a service restart): %s" % (
+        "%d/%d = %.0f%%" % (oc["complete"], counted, 100.0 * oc["complete"] / counted) if counted else "n/a"))
     w("- Confidence: %s" % dict(Counter(r.get("confidence", "n/a (pre-V0.2.1)") for r in S)))
     w("- Control Point requests sent per sync: %s" % dist(
         [(r.get("requests") or {}).get("sent") for r in S]))

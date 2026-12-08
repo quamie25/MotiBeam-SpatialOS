@@ -330,5 +330,46 @@ class ReassemblyTests(unittest.TestCase):
         self.assertEqual((st["replayed"], st["replay_duplicates"]), (2, 2))
 
 
+    def test_removed_before_fetch_not_retried(self):
+        self.dev.communicator = self.c
+        self.feed_ns(ns_event(97, cat=1))              # call: request in flight
+        self.feed_ns(ns_event(97, event=2, cat=1))     # stopped ringing
+        self.c._written(lambda: (_ for _ in ()).throw(RuntimeError("ATT 0xa2")), 97)
+        self.assertEqual(self.c.req_stats["retried"], 0)
+        self.assertIsNone(self.c.in_flight)
+
+    def test_removed_dropped_from_fresh_queue(self):
+        self.dev.communicator = self.c
+        self.feed_ns(ns_event(98, cat=4))
+        self.feed_ns(ns_event(99, cat=4))              # queued behind 98
+        self.feed_ns(ns_event(99, event=2, cat=4))
+        self.assertEqual([r[1] for r in self.c.fresh_q], [])
+
+    def test_single_subscribe_attempt(self):
+        from ancs4linux.observer import device as devmod
+        started = []
+
+        class FakeRestarter:
+            def __init__(self, *a):
+                started.append(a)
+
+            def try_running_bg(self):
+                pass
+
+        orig = devmod.TaskRestarter
+        devmod.TaskRestarter = FakeRestarter
+        try:
+            d = devmod.MobileDevice.__new__(devmod.MobileDevice)
+            d.path = "/x"; d.paired = d.connected = d.services_resolved = True
+            d.name = "iPhone"; d.communicator = None
+            d.notification_source = d.control_point = d.data_source = object()
+            d.try_subscribe(); d.try_subscribe(); d.try_subscribe()
+            self.assertEqual(len(started), 1)
+            started[0][3]()                               # success callback
+            self.assertFalse(d.subscribe_pending)
+        finally:
+            devmod.TaskRestarter = orig
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

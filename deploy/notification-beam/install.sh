@@ -33,7 +33,7 @@ step "Installing ancs4linux into $VENV (reuses distro PyGObject)"
 mkdir -p /opt/ancs4linux
 [ -x "$VENV/bin/python" ] || python3 -m venv --system-site-packages "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade "$SRC"
-"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m, ancs4linux.observer.device as d; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src and 'NotificationRemoved:  # MotiBeam' in src and 'emit_sync_state' in src and 'preexisting=True' in src and 'def cancel' in src and 'REPLAY_DETAIL_CATEGORIES' in src; assert '_att_watchdog' in inspect.getsource(d); import ancs4linux.advertising.advertisement as a; sa=inspect.getsource(a); assert 'callback=_registered' in sa and 'SolicitUUIDs' in sa"
+"$VENV/bin/python" -c "import inspect,ancs4linux.observer.device_comm as m, ancs4linux.observer.device as d; src=inspect.getsource(m); assert 'ds_buffer' in src and 'ns_meta' in src and 'NotificationRemoved:  # MotiBeam' in src and 'emit_sync_state' in src and 'preexisting=True' in src and 'def cancel' in src and 'removed_uids' in src and 'REPLAY_DETAIL_CATEGORIES' in src; assert '_att_watchdog' in inspect.getsource(d); import ancs4linux.advertising.advertisement as a; sa=inspect.getsource(a); assert 'callback=_registered' in sa and 'SolicitUUIDs' in sa"
 for b in ancs4linux-observer ancs4linux-advertising ancs4linux-ctl; do ln -sfn "$VENV/bin/$b" /usr/local/bin/$b; done
 sudo -u "$RUN_USER" git -C "$SRC" checkout -q -- .   # leave the source clean
 
