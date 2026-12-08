@@ -10,8 +10,10 @@
 
 Branches (none merged into main):
 - `pilot01/live-checkpoint-20261208` (7064b76): the exact live source.
-- `privacy/voice-input-off`: deploy candidate. The commit is pinned at push
-  time and recorded in the 12-09 update.
+- `privacy/voice-input-off` (17dbf5f): the reviewed branch, **left unchanged**.
+- `pilot01/privacy-deploy`: the reviewed work rebased onto the checkpoint, plus
+  today's pilot changes. **Deploy commit 21dd093** (code); later commits on this
+  branch are docs only.
 - `bt-reliability`: the evidence export.
 
 The live pilot Pi has not changed since the 13:57–14:01 containment.

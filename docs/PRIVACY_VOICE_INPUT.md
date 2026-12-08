@@ -1,6 +1,6 @@
 # Voice input privacy containment (2026-12-08)
 
-Branch `privacy/voice-input-off` (from `origin/pi4/i-call-dad` b12a9db). Not merged.
+Branch `privacy/voice-input-off` (from `origin/pi4/i-call-dad` b12a9db; reviewed at 17dbf5f). Deploy branch: `pilot01/privacy-deploy` (rebased onto the live checkpoint 7064b76; deploy commit 21dd093). Not merged.
 The code fix is **not yet deployed** to the pilot Pi; the live Pi is contained
 by configuration only (below).
 
