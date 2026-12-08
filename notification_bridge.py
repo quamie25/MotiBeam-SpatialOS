@@ -809,8 +809,8 @@ class Bridge:
               and not cfg.get("wall_cards_for_hidden_apps", False)):
             # V0.2.2: live cards follow the dashboard too. Apps the panel
             # hides (social, news, mail, other) no longer flash on the wall;
-            # they are still counted in the hidden buckets. 12 of 17 live
-            # non-call cards in the 12-08 baseline were from such apps.
+            # they are still counted in the hidden buckets. 12-08 baseline
+            # 08:11-10:05: all 12 live non-call cards came from such apps.
             reason = "hidden_kind"
         if reason:
             self.status["filtered"] += 1
