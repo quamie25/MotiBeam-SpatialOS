@@ -8,7 +8,7 @@ Evidence labels: **REAL** = observed with the participant's real iPhone.
 **SIM** = simulated (unit tests / fake observer). Nothing is reported as
 passing without one of these. All metrics are metadata only (no message text).
 
-Last updated: 2026-12-08 10:10 CST.
+Last updated: 2026-12-08 10:25 CST.
 
 ## Checkpoint log
 
@@ -25,6 +25,7 @@ Last updated: 2026-12-08 10:10 CST.
 | 12-08 08:35 | Review response: baseline frozen; remote viewer; 30-min gap investigation; V0.2.2 proposal on branch `v0.2.2-proposed`; report split; correction below | docs/tools only |
 | 12-08 08:45 | Live remote display monitor (Mac + iPhone, HTTPS, 1-3 fps), measured Pi impact, monitoring periods in the report; spontaneous disconnect 08:38 during the 3 fps test (open) | docs/tools only |
 | 12-08 10:10 | Next-generation wall UI prototypes (Ambient, Accessibility, Spatial OS) on branch `ui-next`, not deployed; second ~30-min phone absence 08:38-09:08 | ui-next 9e72e7f |
+| 12-08 10:25 | Review response 2: UI refinements (Recent, offline banner, opt-in name/preview examples); live cards follow dashboard visibility (V0.2.2); HCI disconnect-reason logger prepared; device-isolation audit; disconnect timeline | ui-next 34ff68c, v0.2.2-proposed e38811c |
 
 Builds are recorded in the `bridge_start` metric (from `/opt/motibeam/VERSION`,
 written by install.sh), so every report can be split by build.
@@ -166,34 +167,78 @@ Gallery: `docs/ui_preview/index.html`; design, renderer audit and the proposed
 integration (about 20 guarded lines in `spatial_os.py`, renderer only) in
 `docs/UI_DESIGN.md`. Integration waits for approval and the end of the baseline.
 
-## Phone absences during the baseline (open)
+Review 2 refinements (ui-next 34ff68c, approved prototypes; demonstration
+only): "Recent" replaces "New" (no acknowledgement tracking yet); a solid amber
+"Check Bluetooth on your iPhone" banner when disconnected; opt-in examples for
+caller name and sender + message preview (synthetic, off by default; checks
+fail any screen showing a name or preview without opt-in). 15 states x 3 sizes
+pass.
 
-| Window | Length | Notes |
-|---|---|---|
-| 07:06:17-07:36:21 (before the baseline) | 30.1 min | Pi advertising throughout; phone settings were being checked |
-| 08:38:08-09:08:08 | 30.0 min | during the 3 fps viewer test; phone in use just before. A 5 s connection at 09:03:14 dropped again at 09:03:19 (BlueZ battery-service CCC write error at the same second) |
-| 10:05:49- | ongoing at 10:10 | viewer not running |
+## Phone absences (open)
 
-Two absences of almost exactly 30 minutes suggest an iOS-side reconnect
-back-off rather than a Pi fault, but this is a hypothesis: the disconnect
-reasons were not captured. After the baseline: a read-only HCI disconnect-reason
-logger (`btmon` filtered to disconnection-complete events, reason codes only,
-no payloads), and a check of whether the BlueZ battery-service client (not used
-by MotiBeam) should be disabled to remove the failed CCC write at connect.
+Every disconnect since 12-07 17:33 from the bridge metrics (deliberate test
+cycles excluded below). Times CST.
+
+| Disconnected | Back | Down | Notes |
+|---|---|---|---|
+| 12-07 evening, 17 drops | | 4 s - 7 min | V0.1/V0.2 testing session |
+| 12-07 21:50 - 12-08 05:15 | | | **no drop for 7.4 h overnight** |
+| 05:15-05:56, 5 drops | | 58 s - 11.5 min | early morning, no SSH sessions at all |
+| 07:06:17 | 07:36:21 | 30.1 min | before the baseline; phone settings being checked |
+| 08:38:08 | 09:03:14 | 25.1 min | during the 3 fps viewer test; phone in use just before |
+| 09:03:19 | 09:08:08 | 4.8 min | the 09:03 connection lasted 5 s (BlueZ battery-service CCC error at the same second, the only such error in the journal) |
+| **10:05:49** | **10:06:02** | **13 s** | the "10:05 disconnect" in the review |
+| 10:11:08 | 10:13:05 | 117 s | |
+| 10:13:09 | 10:14:17 | 68 s | 4 s after reconnecting |
+| 10:16:54 | still down at 10:19 | | |
+
+Findings so far:
+* Only one absence is a clean ~30 min (07:06). The 08:38 one is 25 min to a
+  failed 5 s connection, then 5 min more. So there is no fixed 30-minute
+  cycle in the data; two long absences of similar length is the observation.
+* Drops cluster in periods of phone use and testing; the overnight 7.4 h was
+  drop-free. Wi-Fi/SSH activity on the Pi (shared radio) was tested as a cause:
+  3 of 7 spontaneous drops since 06:50 had an SSH login within 30 s, but logins
+  were frequent enough that this is close to chance, and the five 05:15-05:56
+  drops had no SSH activity at all. Not supported.
+* BlueZ only logs the disconnect reason in debug mode, so the reason (phone
+  ended the link, supervision timeout, encryption failure...) is unknown for
+  every event. That is the gap the logger below closes.
+
+**Disconnect-reason logging (prepared, not installed; branch
+`v0.2.2-proposed`):** `tools/hci_link_logger.py` + `motibeam-hci-logger.service`.
+Reads the kernel HCI monitor channel and keeps only LE connect / parameter
+update / encryption / disconnect events: reason code and name, interval,
+latency, supervision timeout. No addresses; ACL data (notification content)
+discarded unread. Runs as `motibeam` with only CAP_NET_RAW, nice 10.
+`reliability_report.py` (this branch) already joins its output to each
+disconnect ("Disconnect reasons" line). Install after the baseline, with
+approval; selftest passes on the Pi.
 
 ## Engineering follow-ups (Priority 4, no changes during the baseline)
 
-* **Stable authorised device identification.** Observed: before a reboot
-  BlueZ tracked the phone under a resolvable private address, after it under
-  the bonded identity address. Proposal (V0.2.2 follow-on): authorise by the
-  bond, not the name: accept ANCS only from devices that are Paired and
-  Bonded with an identity resolving key, store a salted hash of the identity
-  address in the config at pairing time, and log a `device_unrecognised` metric
-  (no address) for anything else. V0.2.2 already removes the device component
-  from pending keys and reports `multiple_devices`.
-* **Hidden social notifications.** Live since V0.2.1: social and other apps
-  are counted separately and hidden from the wall by default; V0.2.2 also keeps
-  them out of late cards. The new UI uses the same rule.
+* **Authorised-device isolation.** Read-only audit 10:18: one bonded device,
+  one paired, one known; controller **not pairable and not discoverable**;
+  LE-only. A second phone cannot bond without someone enabling pairing on the
+  Pi, and ANCS needs an encrypted (bonded) link, so isolation currently holds
+  at the BlueZ layer. Remaining gap: identification above BlueZ. The bridge
+  keys on the device name (user-renamable, not unique) and the BlueZ object path
+  (was the phone's resolvable private address before a reboot, its identity
+  address after). V0.2.2 removes the device from pending keys and reports
+  `multiple_devices`. Next step proposed: at supervised pairing, record a salted
+  hash of the bonded identity address (from BlueZ `Device1.Address` of the
+  bonded device, not the path), and have the observer ignore any other device,
+  logging `device_unrecognised` without an address. Pairing stays off except
+  during a supervised session.
+* **Hidden social notifications: discrepancy resolved (V0.2.2, not
+  deployed).** Three paths decided visibility differently on 5ff110d: the
+  dashboard hid social/other apps, late cards (already fixed in V0.2.2) did
+  not, and **live cards did not either**: between 08:11 and 10:05 all 12 live
+  non-call cards came from apps the dashboard hides (news, mail, social,
+  other). V0.2.2 now applies one rule, `kind_visible()`, to all three: hidden
+  apps are counted but not carded, unless `wall_cards_for_hidden_apps` or
+  `dashboard_show_other_apps` is set. Calls, missed calls, voicemail and the
+  configured messaging apps are unaffected. 85 tests pass (4 new).
 * **Network security findings.** Unchanged and still open: wayvnc on all
   interfaces (input-capable), presence port 5555 unauthenticated on all
   interfaces, volatile journal. The remote viewer adds a password-protected

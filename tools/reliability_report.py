@@ -192,6 +192,18 @@ def main():
         [r.get("down_for_s") for r in conns if not deliberate(r["t"] - (r.get("down_for_s") or 0))]))
     w("- Down time before reconnect, deliberate only (s): %s" % dist(
         [r.get("down_for_s") for r in conns if deliberate(r["t"] - (r.get("down_for_s") or 0))]))
+    # Disconnect reasons from tools/hci_link_logger.py (V0.2.2, optional).
+    HL = [r for r in load(os.path.join(STATE, "hci_link.jsonl"), since - 60, until)
+          if r.get("event") == "disconnect"]
+    if HL:
+        def reason(t):
+            c = [r for r in HL if abs(r["t"] - t) <= 5]
+            return min(c, key=lambda r: abs(r["t"] - t))["reason_name"] if c else "not captured"
+        w("- Disconnect reasons, spontaneous: %s; deliberate: %s" % (
+            dict(Counter(reason(r["t"]) for r in dl if r not in dl_del)),
+            dict(Counter(reason(r["t"]) for r in dl_del))))
+    else:
+        w("- Disconnect reasons: not captured (HCI link logger not running in this window).")
     if windows:
         inwin = [x for x in windows if x[1] >= since and x[0] <= now]
         w("- Deliberate test windows in range: %s" % (
