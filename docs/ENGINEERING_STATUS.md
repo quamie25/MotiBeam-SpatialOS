@@ -8,7 +8,7 @@ Evidence labels: **REAL** = observed with the participant's real iPhone.
 **SIM** = simulated (unit tests / fake observer). Nothing is reported as
 passing without one of these. All metrics are metadata only (no message text).
 
-Last updated: 2026-12-08 08:45 CST.
+Last updated: 2026-12-08 10:10 CST.
 
 ## Checkpoint log
 
@@ -24,6 +24,7 @@ Last updated: 2026-12-08 08:45 CST.
 | 12-08 08:11 | **Fresh 24-hour evaluation started on the stabilised build** | 5ff110d |
 | 12-08 08:35 | Review response: baseline frozen; remote viewer; 30-min gap investigation; V0.2.2 proposal on branch `v0.2.2-proposed`; report split; correction below | docs/tools only |
 | 12-08 08:45 | Live remote display monitor (Mac + iPhone, HTTPS, 1-3 fps), measured Pi impact, monitoring periods in the report; spontaneous disconnect 08:38 during the 3 fps test (open) | docs/tools only |
+| 12-08 10:10 | Next-generation wall UI prototypes (Ambient, Accessibility, Spatial OS) on branch `ui-next`, not deployed; second ~30-min phone absence 08:38-09:08 | ui-next 9e72e7f |
 
 Builds are recorded in the `bridge_start` metric (from `/opt/motibeam/VERSION`,
 written by install.sh), so every report can be split by build.
@@ -143,6 +144,60 @@ spontaneous; flagged as "during monitoring" in the report.
 
 Privacy: the viewer shows what the wall shows, including notification card
 text, to anyone with the password on the home network.
+
+## Pilot timeline and UI prototypes (12-08)
+
+Pilot participant meeting 12-08 17:30; supervised installation targeted for
+12-14, earlier only if validation allows. Nothing in this section is deployed;
+the Pi keeps build 5ff110d and the current renderer during the baseline.
+
+Branch **`ui-next`** (commit 9e72e7f, based on 3cf3b1c), developed and rendered
+on the Mac only (no Pi CPU used): an isolated `ui/` package with three modes —
+Ambient, Accessibility (the participant's mode: very large counts, call
+priority, plain connection status and last update, counts-only privacy, no
+navigation or keyboard hints) and Spatial OS (six areas with an original vector
+icon family replacing emoji, and a dedicated notification region). It reuses
+the dashboard state schema and the connection/confidence wording of
+`notification_cards.py`. Every screen is rendered at 1280x720, 1920x1080 and
+1024x768 and checked automatically for overlapping elements, off-screen
+elements, Accessibility text below the minimum size (34 px at 720 p) and names
+in counts-only mode: 13 states x 3 sizes, all pass (SIM: synthetic data only).
+Gallery: `docs/ui_preview/index.html`; design, renderer audit and the proposed
+integration (about 20 guarded lines in `spatial_os.py`, renderer only) in
+`docs/UI_DESIGN.md`. Integration waits for approval and the end of the baseline.
+
+## Phone absences during the baseline (open)
+
+| Window | Length | Notes |
+|---|---|---|
+| 07:06:17-07:36:21 (before the baseline) | 30.1 min | Pi advertising throughout; phone settings were being checked |
+| 08:38:08-09:08:08 | 30.0 min | during the 3 fps viewer test; phone in use just before. A 5 s connection at 09:03:14 dropped again at 09:03:19 (BlueZ battery-service CCC write error at the same second) |
+| 10:05:49- | ongoing at 10:10 | viewer not running |
+
+Two absences of almost exactly 30 minutes suggest an iOS-side reconnect
+back-off rather than a Pi fault, but this is a hypothesis: the disconnect
+reasons were not captured. After the baseline: a read-only HCI disconnect-reason
+logger (`btmon` filtered to disconnection-complete events, reason codes only,
+no payloads), and a check of whether the BlueZ battery-service client (not used
+by MotiBeam) should be disabled to remove the failed CCC write at connect.
+
+## Engineering follow-ups (Priority 4, no changes during the baseline)
+
+* **Stable authorised device identification.** Observed: before a reboot
+  BlueZ tracked the phone under a resolvable private address, after it under
+  the bonded identity address. Proposal (V0.2.2 follow-on): authorise by the
+  bond, not the name: accept ANCS only from devices that are Paired and
+  Bonded with an identity resolving key, store a salted hash of the identity
+  address in the config at pairing time, and log a `device_unrecognised` metric
+  (no address) for anything else. V0.2.2 already removes the device component
+  from pending keys and reports `multiple_devices`.
+* **Hidden social notifications.** Live since V0.2.1: social and other apps
+  are counted separately and hidden from the wall by default; V0.2.2 also keeps
+  them out of late cards. The new UI uses the same rule.
+* **Network security findings.** Unchanged and still open: wayvnc on all
+  interfaces (input-capable), presence port 5555 unauthenticated on all
+  interfaces, volatile journal. The remote viewer adds a password-protected
+  HTTPS listener on the Mac's LAN address only while it is running.
 
 ## Investigation: 30-minute disconnect 07:06:17-07:36:21 (read-only)
 
