@@ -748,7 +748,10 @@ class Bridge:
         # A ringing call is always new: the same caller ringing again within
         # the dedupe window must still reach the wall (seen live 2026-12-07:
         # second test call dropped as duplicate). Only the per-id check applies.
-        if is_call:
+        # Missed calls / voicemail likewise: iOS re-posts a grouped "Missed
+        # Call" with a new uid and identical text when the same caller misses
+        # again (seen live 2026-12-08 07:41: second missed call dropped).
+        if is_call or category in ("missed_call", "voicemail"):
             dup = self.shown_ids.get(nid) == key
         else:
             dup = self.shown_ids.get(nid) == key or self.seen.check_and_add(key)

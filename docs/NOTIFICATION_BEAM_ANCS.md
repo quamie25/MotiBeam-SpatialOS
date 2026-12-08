@@ -50,6 +50,20 @@ Further MotiBeam edits in the same patch (all found on the real iPhone):
   from inside the daemon's own D-Bus handler; bluetoothd's read-back of
   `/advertisement` then deadlocked for 25 s and BlueZ registered an **empty**
   advert (0 bytes in btmon), so the phone could never find the Pi.
+- Forced Notification Source resubscribe (CCCD on -> off -> on) so iOS
+  replays PreExisting after every reconnect (it skips the replay when a
+  bonded client's CCCD was left enabled).
+- V0.2.1 (2026-12-08): the replay fetches details only for ANCS categories
+  in `MOTIBEAM_REPLAY_DETAIL_CATEGORIES` (observer environment, default
+  `1,2,3,4` = incoming call, missed call, voicemail, social). Other
+  categories are counted from the Notification Source event alone and
+  sent in `SyncState` as `undetailed: {category: [ids]}`. Replay items need
+  no app-name request; a uid already replayed in the session is not
+  requested again. Live notifications are always fully fetched and go
+  ahead of replay requests. A disconnect cancels the communicator (queue
+  and in-flight request dropped; unfinished sync reported `aborted`).
+  Result on the real phone: 174 -> 20 Control Point requests per sync,
+  detail fetch 33 s -> 4-6 s.
 
 ## Install / upgrade (idempotent)
 
@@ -142,12 +156,27 @@ no restart needed):
 | `dashboard_privacy` | `"count"` | `count` = counts only; `names` = + sender names and times. Never message text |
 | `dashboard_show_other_apps` | `false` | Include non-messaging apps (mail, Home, news...) |
 | `dashboard_recent_minutes` | `30` | Age under which a group gets the "Recent" tag |
+| `messaging_apps` | Messages, WhatsApp, Messenger, Signal, Telegram bundle ids | Only these count as "Pending messages" (case-insensitive bundle ids) |
+| `dashboard_social_as_messages` | `false` | Count other ANCS Social apps (Facebook, Threads, Instagram...) as messages. Otherwise they are "Social alerts", hidden unless `dashboard_show_other_apps` |
 
 Link states on the panel: `synced` (green, "Phone connected / Synced hh:mm"),
 `syncing`/`reconnecting` ("Checking phone..."), `uncertain` (connected but no
 complete replay since the bridge started), `disconnected` ("Phone not
 connected since hh:mm"; counts grey out after 30 min). "All caught up" only
-when `synced` with nothing pending.
+when `synced` **with high confidence** and nothing pending.
+
+Sync confidence (V0.2.1). ANCS replay is best effort and UIDs are
+session-scoped, so each finished replay is graded:
+
+| Confidence | When | Effect |
+|---|---|---|
+| high | complete, forced resubscribe, no suspicious drop | items absent from the replay are pruned; "All caught up" allowed |
+| medium | complete but not forced, or replay < 50 % of the >= 10 items held (unless the previous replay was just as small) | absent items survive one more replay; no "All caught up" |
+| low | incomplete, aborted by a disconnect, or link not synced | nothing pruned; no "All caught up" |
+
+Pending items are matched across sessions on device name + app + title
+prefix + phone timestamp (not the BlueZ path, which follows the phone's
+rotating address and changed across a Pi reboot).
 
 Notifications that arrive during a link gap reach the Pi only in the replay.
 If one is newer than the last confirmed sync and under 30 min old it still

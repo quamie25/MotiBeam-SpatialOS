@@ -22,10 +22,13 @@ def first(e):
     for x in r:
         if x["event"]==e: return x
 c,s,sc=first("bt_connected"),first("ancs_subscribed"),first("sync_complete")
-print("cycle %s: reconnect %s s, subscribed %s s, synced %s s, replayed=%s complete=%s failed=%s pending=%s" % (
+ab=[x for x in r if x["event"]=="sync_aborted"]
+print("cycle %s: reconnect %s s, ready(subscribed) %s s, synced %s s, replayed=%s detailed=%s requests=%s failed=%s complete=%s confidence=%s pruned=%s pending=%s aborted=%d" % (
   sys.argv[3], round(c["t"]-t0,1) if c else None, round(s["t"]-t0,1) if s else None,
-  round(sc["t"]-t0,1) if sc else None, sc and sc.get("replayed"), sc and sc.get("complete"),
-  sc and (sc.get("requests") or {}).get("failed"), sc and sc.get("pending")), flush=True)
+  round(sc["t"]-t0,1) if sc else None, sc and sc.get("replayed"), sc and sc.get("detailed"),
+  sc and (sc.get("requests") or {}).get("sent"), sc and (sc.get("requests") or {}).get("failed"),
+  sc and sc.get("complete"), sc and sc.get("confidence"), sc and sc.get("pruned"),
+  sc and sc.get("pending"), len(ab)), flush=True)
 PY
   sleep 30
 done

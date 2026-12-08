@@ -436,6 +436,15 @@ class PendingStoreTests(unittest.TestCase):
         r = [m for m in metrics() if m["event"] == "sync_complete"][-1]
         self.assertEqual(r["pruned"], 0)
 
+    def test_repeat_missed_call_same_caller_gets_card(self):
+        mc = dict(app_id="com.apple.mobilephone", name="Phone", title="Bob",
+                  body="Missed Call", category=2)
+        self.b.handle_show(notif(710, **mc))
+        self.b.handle_dismiss(710)                 # iOS replaces the grouped entry
+        self.b.handle_show(notif(711, **mc))
+        self.assertEqual(len(spool()), 2)
+        self.assertEqual(dash()["counts"]["missed_call"], 1)
+
     def test_identical_messages_count_twice(self):
         self.b.handle_show(notif(10, body="ok", date=FIXED_DATE))
         self.b.handle_show(notif(11, body="ok", date=FIXED_DATE))
