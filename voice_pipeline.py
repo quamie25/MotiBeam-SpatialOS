@@ -13,6 +13,7 @@ import threading
 import queue as _queue
 import os
 import json
+import time
 
 # ---------------------------------------------------------------------------
 # Tone queue — spatial_os main thread pulls these each frame to play audio
@@ -161,7 +162,6 @@ def match_command(raw_transcript):
 
             # 1 — exact match
             if norm == phrase:
-                print(f"[Voice:MATCH] exact '{norm}' → {cmd}")
                 return cmd, phrase, 1.0
 
             # 2 — word overlap
@@ -181,11 +181,8 @@ def match_command(raw_transcript):
                 best_phrase = phrase
 
     if best_cmd:
-        print(f"[Voice:MATCH] fuzzy '{norm}' ~ '{best_phrase}' "
-              f"(score={best_score:.2f}) → {best_cmd}")
         return best_cmd, best_phrase, best_score
 
-    print(f"[Voice:NO_MATCH] '{norm}' — below threshold, ignoring")
     return None
 
 
@@ -205,6 +202,14 @@ class VoicePipeline:
         self._stop      = threading.Event()
 
     def start(self):
+        try:
+            from voice_input import voice_input_enabled
+            enabled, reason = voice_input_enabled()
+        except Exception:
+            enabled, reason = False, "switch_unavailable"
+        if not enabled:
+            print(f"[Voice] input disabled ({reason}); microphone not opened")
+            return
         self._thread = threading.Thread(
             target=self._listen_loop, daemon=True, name="VoicePipeline"
         )
@@ -250,12 +255,14 @@ class VoicePipeline:
                         result = json.loads(rec.Result())
                         text   = result.get("text", "").strip()
                         if text:
-                            print(f"[Voice:HEARD] {text}")
                             _tone_queue.put("wake")
+                            t0 = time.monotonic()
                             match = match_command(text)
+                            text = None          # never kept, printed or logged
                             if match:
                                 cmd, _, _ = match
+                                print(f"[Voice] command={cmd} match_ms={(time.monotonic() - t0) * 1000:.0f}")
                                 _tone_queue.put("confirm")
                                 self._cmd_queue.put(cmd)
         except Exception as e:
-            print(f"[Voice] Stream error: {e}")
+            print(f"[Voice] Stream error: {type(e).__name__}")
