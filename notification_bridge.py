@@ -257,6 +257,13 @@ class Seen:
         cutoff = time.time() - self.ttl
         self.items = {k: v for k, v in self.items.items() if v >= cutoff}
 
+    def forget(self, key):
+        if self.items.pop(key, None) is not None:
+            try:
+                _atomic_write_json(self.path, self.items)
+            except Exception as e:
+                log("seen save failed:", e)
+
     def check_and_add(self, key):
         self._prune()
         if key in self.items:
@@ -582,6 +589,7 @@ class Bridge:
     def __init__(self):
         self.seen = Seen()
         self.shown_ids = {}  # observer id -> content key currently on spool
+        self.key_owner = {}  # observer id -> content key it holds in Seen
         self.shown_meta = {}  # observer id -> (category, shown_at) for removal timing
         self.bt_down_at = {}  # device tag -> time link went down (reconnect timing)
         self.store = PendingStore()
@@ -755,6 +763,15 @@ class Bridge:
             dup = self.shown_ids.get(nid) == key
         else:
             dup = self.shown_ids.get(nid) == key or self.seen.check_and_add(key)
+            if not dup:
+                # Remember which notification owns this content key, so that
+                # removing it from the phone frees the key: a later identical
+                # text ("ok" twice) is a new message, not a duplicate (seen
+                # live 2026-12-08 07:50: repeat test texts got no card).
+                self.key_owner[nid] = key
+                if len(self.key_owner) > 300:
+                    for k in list(self.key_owner)[:-300]:
+                        del self.key_owner[k]
         if dup:
             self.status["duplicates"] += 1
             log("duplicate dropped: id=%d app=%s" % (nid, app))
@@ -817,6 +834,9 @@ class Bridge:
     def handle_dismiss(self, nid, now=None):
         now = now or time.time()
         self.status["last_event"] = now
+        owned = self.key_owner.pop(nid, None)
+        if owned is not None:
+            self.seen.forget(owned)
         it = self.store.remove_id(nid)
         if it is not None:
             metric("pending_cleared", kind=it.get("kind"),

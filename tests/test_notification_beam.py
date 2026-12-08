@@ -445,6 +445,18 @@ class PendingStoreTests(unittest.TestCase):
         self.assertEqual(len(spool()), 2)
         self.assertEqual(dash()["counts"]["missed_call"], 1)
 
+    def test_identical_text_after_clear_gets_card(self):
+        self.b.handle_show(notif(720, title="Ann", body="ok"))
+        self.b.handle_dismiss(720)                       # read / cleared on phone
+        self.b.handle_show(notif(721, title="Ann", body="ok"))
+        self.assertEqual(len(spool()), 2)
+
+    def test_identical_text_while_first_still_present_is_duplicate(self):
+        self.b.handle_show(notif(722, title="Ann", body="ok"))
+        self.b.handle_show(notif(723, title="Ann", body="ok"))
+        self.assertEqual(len(spool()), 1)
+        self.assertEqual(dash()["counts"]["message"], 2)  # still both pending
+
     def test_identical_messages_count_twice(self):
         self.b.handle_show(notif(10, body="ok", date=FIXED_DATE))
         self.b.handle_show(notif(11, body="ok", date=FIXED_DATE))
