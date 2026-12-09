@@ -320,6 +320,8 @@ as_user systemctl --user restart wireplumber 2>/dev/null || true
 
 # ------------------------------------------------------------------ 7 wall
 step "7 wall: one systemd unit"
+# Finds motibeam's desktop X display at each wall start (not always :0).
+install -D -m755 "$HERE/wall_display.sh" "$R/usr/local/sbin/motibeam-wall-display"
 BK="$R/var/backups/motibeam-install-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$BK"
 for f in "$R$UHOME"/.config/autostart/*motibeam* "$R"/etc/xdg/autostart/*motibeam*; do
   [ -e "$f" ] && { mv "$f" "$BK/"; echo "    moved aside: $f" | tee -a "$LOG"; }

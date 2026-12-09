@@ -19,6 +19,9 @@ for f in ("notification_bridge.py", "health_snapshot.py", "tools/reliability_rep
     ok(os.path.exists(R + "/opt/motibeam/" + f), "installed /opt/motibeam/" + f)
 u = R + "/etc/systemd/system/"
 ok(os.path.exists(u + "motibeam-wall.service"), "wall unit installed")
+wu = open(u + "motibeam-wall.service").read()
+ok("X11-unix/X0" not in wu and "DISPLAY=:0" not in wu and "/usr/local/sbin/motibeam-wall-display --wait" in wu
+   and os.access(R + "/usr/local/sbin/motibeam-wall-display", os.X_OK), "wall finds the desktop display at start (not fixed :0)")
 env = open(u + "motibeam-wall.service.d/90-privacy.conf").read() + open(u + "motibeam-wall.service.d/91-pi5-audio.conf").read()
 for k in ("MOTIBEAM_VOICE_INPUT_ENABLED=false", "MOTIBEAM_PRESENCE_ENABLED=false", "MOTIBEAM_WEATHER_ENABLED=false", "PYTHONNOUSERSITE=1", "UMask=0077", "MOTIBEAM_AUDIO_DEVICE=sysdefault:CARD=S330"):
     ok(k in env, "wall drop-in sets " + k)
