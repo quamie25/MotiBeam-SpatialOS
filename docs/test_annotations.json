@@ -38,5 +38,20 @@
     "start": "2026-12-08 13:57:36",
     "end": "2026-12-08 13:59:10",
     "what": "Privacy containment (not a Bluetooth test): USB microphone deauthorized 13:57:36; wall program motibeam.service restarted 13:58:49-13:59:03. Bluetooth services, bridge and pairings untouched. Pre-change = before 13:57:36; post-change = after 13:59:03 (Vosk no longer running, lower CPU load)."
+  },
+  {
+    "start": "2026-12-09 11:02:17",
+    "end": "2026-12-09 11:03:06",
+    "what": "Pilot 01 privacy deploy 21dd093 on the Pi 4: wall program (motibeam.service) restarted 11:02:23-11:02:34; Bluetooth services, bridge and pairing untouched. Not a Bluetooth test."
+  },
+  {
+    "start": "2026-12-09 11:09:30",
+    "end": "2026-12-09 11:10:05",
+    "what": "Approved Pi 4 reboot test after the privacy deploy (non-measurement window); phone reconnected 11:09:58, ANCS subscribed 11:10:00."
+  },
+  {
+    "start": "2026-12-09 11:11:37",
+    "end": "2026-12-09 11:11:37",
+    "what": "Bluetooth stage 1 start: HCI link logger (6c6a46f) installed; nothing else changed."
   }
 ]
