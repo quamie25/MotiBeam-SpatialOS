@@ -20,7 +20,7 @@ for f in ("notification_bridge.py", "health_snapshot.py", "tools/reliability_rep
 u = R + "/etc/systemd/system/"
 ok(os.path.exists(u + "motibeam-wall.service"), "wall unit installed")
 env = open(u + "motibeam-wall.service.d/90-privacy.conf").read() + open(u + "motibeam-wall.service.d/91-pi5-audio.conf").read()
-for k in ("MOTIBEAM_VOICE_INPUT_ENABLED=false", "MOTIBEAM_PRESENCE_ENABLED=false", "MOTIBEAM_WEATHER_ENABLED=false", "PYTHONNOUSERSITE=1", "UMask=0077", "MOTIBEAM_AUDIO_DEVICE=default"):
+for k in ("MOTIBEAM_VOICE_INPUT_ENABLED=false", "MOTIBEAM_PRESENCE_ENABLED=false", "MOTIBEAM_WEATHER_ENABLED=false", "PYTHONNOUSERSITE=1", "UMask=0077", "MOTIBEAM_AUDIO_DEVICE=sysdefault:CARD=S330"):
     ok(k in env, "wall drop-in sets " + k)
 ok(not os.listdir(R + "/home/motibeam/.config/autostart"), "desktop autostart launcher moved aside")
 ok(re.search(r"systemctl enable .*motibeam-wall\.service", calls) is not None, "wall unit enabled")
@@ -33,9 +33,11 @@ ok(re.search(r"^ControllerMode = le$", open(R + "/etc/bluetooth/main.conf").read
 ok("bluetoothctl pairable off" in calls and "systemctl enable bluetooth.service" in calls, "Bluetooth enabled, not pairable")
 rule = open(R + "/etc/udev/rules.d/72-motibeam-s330-no-capture.rules").read()
 ok('MODE="0000"' in rule and 'TAG-="uaccess"' in rule and 'pcmC[0-9]*D[0-9]*c' in rule and "291a" in rule, "udev: S330 capture node root-only, uaccess removed")
+ok('ENV{ID_SEAT}="seat-motibeam-nocapture"' in rule and 'RUN+="/usr/bin/setfacl -b $devnode"' in rule, "udev: capture node off the desktop seat, stale ACL cleared")
 ok(not re.search(r'KERNEL=="pcm[^"]*p"', rule), "udev rule never touches playback nodes")
 wp = R + "/etc/wireplumber/wireplumber.conf.d/"
-ok("output:analog-stereo" in open(wp + "80-motibeam-s330-output-only.conf").read(), "WirePlumber: S330 output-only by name")
+wpc = open(wp + "80-motibeam-s330-output-only.conf").read()
+ok("alsa_input" in wpc and "node.disabled = true" in wpc and "S330" not in wpc.split("monitor.alsa.rules")[1], "WirePlumber: no input nodes (S330 not in PipeWire)")
 ok(os.path.exists(wp + "90-motibeam-no-bt-audio.conf"), "WirePlumber: Bluetooth audio off")
 cfg = json.load(open(R + "/home/motibeam/.config/motibeam/notification_beam.json"))
 ok(all(cfg[k] is False for k in ("voice_input_enabled", "presence_enabled", "weather_enabled", "circlebeam_v2_enabled")), "config: voice/presence/weather/CircleBeam v2 off")

@@ -6,19 +6,25 @@ until stop() is called from another thread. Text is passed to the local
 engine as an argument and is never logged.
 
     MacBackend   demo on the Mac: `say` (offline system voice) + `afplay`
-    PiBackend    Pi 4: espeak-ng or Piper (offline; NOT installed yet, needs
-                 approval) rendered to a WAV, played with `pw-play` on the
-                 default PipeWire sink, which is the 3.5 mm jack (card 2) with
-                 the existing wired speaker. Bluetooth audio stays disabled
-                 (wireplumber 90-motibeam-no-bt-audio.conf), so call audio
-                 stays on the iPhone.
+    PiBackend    Pi 5 pilot: tones, or espeak-ng / Piper speech (offline;
+                 owner approval) rendered to a WAV, volume applied to the
+                 samples, played with `aplay` on an ALSA device chosen by name:
+                 MOTIBEAM_AUDIO_DEVICE, default sysdefault:CARD=S330 (plug over
+                 dmix, shared with the wall). Not PipeWire: the S330 is not in
+                 PipeWire because its capture node is locked. Bluetooth audio
+                 stays disabled, so call audio stays on the iPhone.
     RecordingBackend  tests: records what would be played, plays nothing.
 """
+import array
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
+import wave
+
+DEFAULT_ALSA_DEVICE = "sysdefault:CARD=S330"
 
 
 class Backend:
@@ -75,17 +81,15 @@ class MacBackend(Backend):
 class PiBackend(Backend):
     """Untested on the Pi: no offline TTS engine is installed there yet."""
 
-    def __init__(self, engine=None, piper_model=None, sink=None):
+    def __init__(self, engine=None, piper_model=None, device=None):
         super().__init__()
         self.engine = engine or ("piper" if shutil.which("piper") and piper_model else "espeak-ng")
         self.piper_model = piper_model
-        self.sink = sink            # None = PipeWire default sink (the wired jack)
+        self.device = device or os.environ.get("MOTIBEAM_AUDIO_DEVICE") or DEFAULT_ALSA_DEVICE
 
     def _play(self, path, volume):
-        argv = ["pw-play", "--volume", "%.2f" % volume]
-        if self.sink:
-            argv += ["--target", self.sink]
-        return self._run(argv + [path])
+        scaled = scale_wav(path, volume, os.path.join(self._tmp, "play.wav"))
+        return self._run(["aplay", "-q", "-D", self.device, scaled])
 
     def play_wav(self, data, volume):
         return self._play(self._wav_path(data), volume)
@@ -105,7 +109,30 @@ class PiBackend(Backend):
         return ok and self._play(out, volume)
 
     def available(self):
-        return bool(shutil.which("pw-play") and shutil.which(self.engine))
+        return bool(shutil.which("aplay") and shutil.which(self.engine))
+
+
+def scale_wav(src, volume, dst):
+    """Copy a 16-bit PCM WAV with its samples scaled by volume (0..1).
+    Other sample widths are passed through unchanged."""
+    volume = max(0.0, min(1.0, float(volume)))
+    with wave.open(src, "rb") as r:
+        params = r.getparams()
+        frames = r.readframes(params.nframes)
+    if params.sampwidth != 2 or volume == 1.0:
+        return src
+    a = array.array("h")
+    a.frombytes(frames)
+    if sys.byteorder == "big":
+        a.byteswap()
+    for i in range(len(a)):
+        a[i] = int(a[i] * volume)
+    if sys.byteorder == "big":
+        a.byteswap()
+    with wave.open(dst, "wb") as w:
+        w.setparams(params)
+        w.writeframes(a.tobytes())
+    return dst
 
 
 class RecordingBackend(Backend):

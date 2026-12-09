@@ -18,7 +18,7 @@ import pilot_verify as pv  # noqa: E402
 
 PILOT_CFG = os.path.join(ROOT, "deploy", "pi5", "config", "notification_beam.pilot.json")
 GOOD_ENV = ("MOTIBEAM_VOICE_INPUT_ENABLED=false MOTIBEAM_PRESENCE_ENABLED=false MOTIBEAM_WEATHER_ENABLED=false "
-            "PYTHONNOUSERSITE=1 MOTIBEAM_AUDIO_DEVICE=default")
+            "PYTHONNOUSERSITE=1 MOTIBEAM_AUDIO_DEVICE=sysdefault:CARD=S330")
 
 
 class Base(unittest.TestCase):

@@ -235,7 +235,7 @@ class Service(unittest.TestCase):
         self.finish()
         self.assertGreaterEqual(self.sp.errors, 1)
 
-    def test_no_pw_play_means_not_available(self):
+    def test_no_aplay_means_not_available(self):
         orig = svc.shutil.which
         svc.shutil.which = lambda name: None
         try:

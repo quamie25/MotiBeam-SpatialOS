@@ -66,6 +66,19 @@ The audible mode is `silent` after installation in both builds. `tone` or `gener
   - `docs/PILOT_PROVISIONING.md`;
   - `deploy/fleet/` (inventory template, private per-unit record).
 
+## Bench amendment: S330 through ALSA (branch `pilot01/rc3-s330-alsa`, 2026-12-09)
+
+Found on the first Pi 5 bench install of `p01-rc3`; owner-approved for the bench. Cut from `p01-rc3`, which stays unchanged. **The notification builds are unchanged:** baseline bridge `5ff110d`, residential bridge `887a3b4`, ancs4linux `a428bbd5`, the Bluetooth settings and the pilot config are the same as in `p01-rc3`. Only the wall release (audio routing, the capture lock, verification and the installer's fresh-card check) differs, so a Pi 5 baseline run on this commit remains comparable with the Pi 4 baseline for Bluetooth and notification delivery.
+
+| Finding on the bench | Change |
+|---|---|
+| PipeWire 1.4 skips a sound card if any of its nodes cannot be opened. With the S330 capture node locked, the S330 never reached PipeWire, so "S330 as the default sink" could not work and wall tones went to HDMI | Output through ALSA by card id: `sysdefault:CARD=S330` (plug over dmix, shared by the wall and the audible service). Wall drop-in `MOTIBEAM_AUDIO_DEVICE=sysdefault:CARD=S330`; the audible backend plays with `aplay` on that device (volume applied to the samples) instead of `pw-play`; the audible unit allows ALSA nodes only (`DeviceAllow=char-alsa rw`, `SupplementaryGroups=audio`). The WirePlumber file now only disables input nodes |
+| `TAG-="uaccess"` does not stop the desktop ACL on systemd 257: the logged-in user kept an ACL entry on the capture node (masked at the time, but recalculated at login) | The rule also moves the capture node to a seat that never exists (`ID_SEAT=seat-motibeam-nocapture`), so neither udev's uaccess builtin nor logind grants it, and clears any earlier ACL (`setfacl -b`). The installer clears ACLs left from before the rule |
+| Verification expected the PipeWire default sink | `pilot_verify`: S330 listed by its ALSA name; S330 **absent** from PipeWire (its presence would mean the lock failed); capture node root-only with no user ACL; unprivileged `open()` refused; then an unprivileged `arecord` that must be refused and read zero bytes (each step only if the previous one held). `--audio-only` repeats these after a login or a replug |
+| The RTC charging check could never pass before the reboot | Before the reboot: the `config.txt` line must be present (PASS/FAIL) and live charging is `PEND`. After the reboot (`--post-reboot`) the live voltage must be 3.0 V |
+| `device_audit` looked only for the Pi 4 microphone rule | Recognises the Pi 5 rule `72-motibeam-s330-no-capture.rules` |
+| A freshly flashed desktop card was refused: the desktop writes `~/.xsession-errors` at every login and keeps the previous one as `.xsession-errors.old` | Exactly those two names are added to the fresh-card list; any other extra entry (including `.xsession-errors.1`) is still refused |
+
 ## What changed since the reviewed `c907607` (review items)
 
 | # | Review item | Change |

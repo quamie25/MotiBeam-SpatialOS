@@ -3,7 +3,7 @@
 
     sudo python3 -I /opt/motibeam/wall/tools/pilot_verify.py [--display native|720p]
         [--post-reboot] [--expect-bonds N] [--expect-rtc-battery] [--allow-audible]
-        [--compare-bt-with HOST] [--play-test] [--json]
+        [--compare-bt-with HOST] [--play-test] [--audio-only] [--json]
 
 Mandatory acceptance checks (FAIL, never WARN): microphone restriction, privacy
 settings (cards and dashboard counts only, voice/presence/CircleBeam off) and the
@@ -13,11 +13,21 @@ cooling and temperature, exactly one wall process. --post-reboot additionally
 proves a reboot happened since installation and that the configuration, units
 and installed code did not drift (/var/lib/motibeam/install-record.json).
 
-Read-only, apart from the optional --play-test (a 1 s tone through the S330).
+Read-only, apart from the optional --play-test (a short sound through the S330).
 Never opens a capture device for reading and never records. The "cannot record"
 check first proves from permissions and ACLs that the capture node is closed to
-the motibeam user, and only then tries an unprivileged open(), which must be
-refused (EACCES). If the permission check fails, the open() is skipped.
+the motibeam user, then tries an unprivileged open(), which must be refused
+(EACCES), and only then an unprivileged `arecord`, which must also be refused
+and read zero bytes. If an earlier step fails, the later ones are skipped.
+
+Audio output is ALSA by name (S330_PCM): PipeWire 1.4 ignores a sound card
+whose capture node it cannot open, so with the capture node locked the S330
+never appears in PipeWire. --audio-only runs just the audio checks (used after
+a desktop login and after unplugging and reconnecting the S330).
+
+--expect-rtc-battery before the reboot checks the config.txt setting and marks
+live charging PEND (the firmware applies it at boot); with --post-reboot the
+live charging voltage must be 3.0 V.
 
 Prints PASS/WARN/FAIL/INFO lines. Never prints Bluetooth addresses: identity
 checks report only "same"/"different". Exit status 1 if any FAIL.
@@ -43,6 +53,13 @@ WALL_PROGRAMS = r"(spatial_os|wall_accessibility)\.py"
 # name (baseline build). Bodies are empty or "1 notification".
 GENERIC_TITLES = {"Incoming call", "Missed call", "Voicemail", "New message"}
 S330_ID = "S330"
+# ALSA's per-card default for the S330: plug (any rate) over dmix (shared by the
+# wall and the audible service). Listed by `aplay -L`; selected by card id, never
+# by card number.
+S330_PCM = "sysdefault:CARD=S330"
+S330_HW_CAPTURE = "hw:CARD=S330,DEV=0"
+RTC_DTPARAM = "dtparam=rtc_bbat_vchg=3000000"
+CONFIG_TXT = "/boot/firmware/config.txt"
 results = []
 
 
@@ -105,16 +122,15 @@ def check_audio(play_test):
     play = glob.glob("/dev/snd/pcmC%dD*p" % card)
     out("PASS" if play else "FAIL", "S330 playback node", ", ".join(play) or "missing")
 
-    # PipeWire: default sink is the S330 by node name; no S330 source node.
-    o, _ = sh("wpctl inspect @DEFAULT_AUDIO_SINK@", user=True)
-    m = re.search(r'node\.name = "([^"]+)"', o)
-    name = m.group(1) if m else ""
-    out("PASS" if "S330" in name else "FAIL", "default output is the S330 (by name)", re.sub(r"_[A-Z0-9]{8,}-", "_<serial>-", name) or "none")
+    # Output: ALSA by name. The S330 must NOT appear in PipeWire at all: if it
+    # does, PipeWire could open its capture node, so the lock below has failed.
+    o, _ = sh("aplay -L", user=True)
+    out("PASS" if S330_PCM in o.split() else "FAIL", "S330 output by ALSA name", S330_PCM)
     o, _ = sh("wpctl status", user=True)
-    src = o.split("Sources:")[1].split("Filters:")[0] if "Sources:" in o and "Filters:" in o else ""
-    out("PASS" if "S330" not in src else "FAIL", "no S330 source in PipeWire", "source list %s" % ("empty" if not src.strip(" │├└─\n") else "has entries"))
+    out("PASS" if o and "S330" not in o else "FAIL", "S330 absent from PipeWire (no sink, no source)",
+        "absent" if o and "S330" not in o else ("present" if o else "wpctl gave no output"))
 
-    # Capture node closed to unprivileged users: mode, owner, ACL, then open().
+    # Capture node closed to unprivileged users: mode, owner, ACL, open(), record.
     caps = glob.glob("/dev/snd/pcmC%dD*c" % card)
     if not caps:
         out("PASS", "S330 capture node", "absent")
@@ -123,7 +139,7 @@ def check_audio(play_test):
         acl, _ = sh("getfacl -cp %s 2>/dev/null" % node)
         acl_users = [l for l in acl.splitlines() if l.startswith("user:") and not l.startswith("user::")]
         perms_ok = st.st_uid == 0 and st.st_gid == 0 and (st.st_mode & 0o777) == 0 and not acl_users
-        out("PASS" if perms_ok else "FAIL", "S330 capture node root-only",
+        out("PASS" if perms_ok else "FAIL", "S330 capture node root-only, no user ACL",
             "%s mode %o uid %d gid %d acl-users %d" % (node, st.st_mode & 0o777, st.st_uid, st.st_gid, len(acl_users)))
         if not perms_ok:
             out("FAIL", "unprivileged record attempt", "skipped: permissions already allow access")
@@ -131,6 +147,13 @@ def check_audio(play_test):
         o, rc = sh("python3 -I -c \"import os,errno,sys\ntry:\n os.close(os.open('%s', os.O_RDONLY|os.O_NONBLOCK)); print('OPENED')\n"
                    "except PermissionError: print('EACCES')\nexcept OSError as e: print('ERR', errno.errorcode.get(e.errno))\"" % node, user=True)
         out("PASS" if o.strip() == "EACCES" else "FAIL", "unprivileged app cannot open S330 capture", o.strip() or "no result")
+        if o.strip() != "EACCES":
+            out("FAIL", "unprivileged record attempt", "skipped: open() was not refused")
+            continue
+        nbytes, err = record_attempt()
+        ok = nbytes == 0 and "Permission denied" in err
+        out("PASS" if ok else "FAIL", "unprivileged record attempt reads zero samples",
+            "%d bytes; %s" % (nbytes, err or "no error"))
     holders = []
     for fd in glob.glob("/proc/[0-9]*/fd/*"):
         try:
@@ -140,8 +163,22 @@ def check_audio(play_test):
             pass
     out("PASS" if not holders else "FAIL", "no process holds a capture device", ",".join(sorted(set(holders))) or "none")
     if play_test:
-        _, rc = sh("pw-play --volume 0.3 /usr/share/sounds/alsa/Front_Center.wav", user=True, timeout=10)
-        out("PASS" if rc == 0 else "FAIL", "playback test through default output (heard?)", "rc=%d" % rc)
+        _, rc = sh("aplay -q -D %s /usr/share/sounds/alsa/Front_Center.wav" % S330_PCM, user=True, timeout=10)
+        out("PASS" if rc == 0 else "FAIL", "playback test through the S330 by ALSA name (heard?)", "rc=%d" % rc)
+
+
+def record_attempt():
+    """Run as motibeam: `arecord` from the S330 capture device. Called only after
+    an unprivileged open() was refused, so this is expected to fail before any
+    sample is read. Returns (bytes read, last error line)."""
+    argv = ["runuser", "-u", USER, "--", "arecord", "-q", "-D", S330_HW_CAPTURE, "-d", "1",
+            "-f", "S16_LE", "-c", "1", "-r", "48000", "-t", "raw"]
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=10)
+    except Exception as e:
+        return -1, type(e).__name__
+    lines = r.stderr.decode(errors="replace").strip().splitlines()
+    return len(r.stdout), (lines[-1] if lines else "")
 
 
 # ------------------------------------------------------------------ bluetooth
@@ -239,7 +276,7 @@ def check_config(allow_audible=False):
     out("PASS" if mode & 0o077 == 0 else "FAIL", "config owner-only", "%o" % mode)
     env, _ = sh("systemctl show -p Environment --value %s" % WALL_UNIT)
     for k, v in (("MOTIBEAM_VOICE_INPUT_ENABLED", "false"), ("MOTIBEAM_PRESENCE_ENABLED", "false"),
-                 ("MOTIBEAM_WEATHER_ENABLED", "false"), ("PYTHONNOUSERSITE", "1"), ("MOTIBEAM_AUDIO_DEVICE", "default")):
+                 ("MOTIBEAM_WEATHER_ENABLED", "false"), ("PYTHONNOUSERSITE", "1"), ("MOTIBEAM_AUDIO_DEVICE", S330_PCM)):
         out("PASS" if "%s=%s" % (k, v) in env.split() else "FAIL", "wall env %s=%s" % (k, v))
 
 
@@ -268,7 +305,16 @@ def check_data_privacy():
 
 
 # ------------------------------------------------------------------ clock
-def check_clock(expect_rtc):
+def rtc_config_line():
+    try:
+        with open(CONFIG_TXT) as f:
+            lines = [l.strip() for l in f]
+    except OSError:
+        return None
+    return RTC_DTPARAM if RTC_DTPARAM in lines else None
+
+
+def check_clock(expect_rtc, post_reboot=False):
     o, _ = sh("timedatectl show -p NTPSynchronized --value")
     out("INFO", "clock synchronised over the network", o.strip() or "unknown")
     rtc = "/sys/class/rtc/rtc0"
@@ -284,7 +330,14 @@ def check_clock(expect_rtc):
     except Exception:
         volts = 0
     if expect_rtc:
-        out("PASS" if volts >= 3000000 else "FAIL", "RTC battery charging enabled", "%d uV" % volts)
+        cfg = rtc_config_line()
+        out("PASS" if cfg else "FAIL", "RTC battery charging configured", "%s in %s" % (cfg, CONFIG_TXT) if cfg else "%s missing" % RTC_DTPARAM)
+        if volts >= 3000000:
+            out("PASS", "RTC battery charging enabled (live)", "%d uV" % volts)
+        elif post_reboot or not cfg:
+            out("FAIL", "RTC battery charging enabled (live)", "%d uV" % volts)
+        else:
+            out("PEND", "RTC battery charging enabled (live)", "%d uV; the firmware applies config.txt at the next boot" % volts)
         out("PASS" if drift is not None and drift <= 120 else "FAIL", "RTC agrees with system time",
             "%s s apart" % drift)
     else:
@@ -364,27 +417,35 @@ def main():
     ap.add_argument("--expect-bonds", type=int, help="exact bonded phones (0 at handover reset, 1 after pairing)")
     ap.add_argument("--expect-rtc-battery", action="store_true")
     ap.add_argument("--allow-audible", action="store_true", help="owner approved audible mode")
+    ap.add_argument("--audio-only", action="store_true", help="only the S330 output and capture-lock checks")
     a = ap.parse_args()
     if os.geteuid() != 0:
         print("run with sudo", file=sys.stderr)
         return 2
+    if a.audio_only:
+        check_audio(a.play_test)
+        return report(results, a.json)
     check_startup()
     check_audio(a.play_test)
     check_bluetooth(a.compare_bt_with, a.expect_bonds)
     check_network()
     check_config(a.allow_audible)
     check_data_privacy()
-    check_clock(a.expect_rtc_battery)
+    check_clock(a.expect_rtc_battery, a.post_reboot)
     if a.post_reboot:
         check_post_reboot()
     check_display(a.display)
     check_thermal()
-    if a.json:
-        print(json.dumps(results, indent=1))
+    return report(results, a.json)
+
+
+def report(res, as_json):
+    if as_json:
+        print(json.dumps(res, indent=1))
     else:
-        for r in results:
+        for r in res:
             print("%-4s %-50s %s" % (r["level"], r["check"], r["detail"]))
-    return 1 if any(r["level"] == "FAIL" for r in results) else 0
+    return 1 if any(r["level"] == "FAIL" for r in res) else 0
 
 
 if __name__ == "__main__":

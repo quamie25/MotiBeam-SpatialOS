@@ -23,8 +23,10 @@
 #                 bridge + health snapshot + eval tools -> /opt/motibeam
 #   4 ancs4linux  pinned upstream commit + MotiBeam patch, exact dependency pins
 #   5 bluetooth   LE-only controller, service enabled, not pairable/discoverable
-#   6 audio       S330: capture node root-only (udev), output-only + default sink
-#                 by name (WirePlumber); Bluetooth audio profiles off
+#   6 audio       S330: capture node root-only with no desktop ACL (udev); output
+#                 through ALSA by name (sysdefault:CARD=S330), not PipeWire, which
+#                 ignores a card whose capture node is locked; WirePlumber creates
+#                 no input nodes; Bluetooth audio profiles off
 #   7 wall        ONE systemd unit (motibeam-wall.service) + privacy drop-ins;
 #                 any desktop autostart launcher is moved aside
 #   8 config      accessibility config (only if none exists), owner-only
@@ -160,7 +162,7 @@ want_token="FRESH-${serial: -4}"
 size_gb=$(( $(cat "$R/sys/block/mmcblk0/size" 2>/dev/null || echo 0) * 512 / 1000000000 ))
 # A re-run on a card this installer already set up (install record present) may
 # find ~/backups and ~/install; a card never installed must look freshly flashed.
-if [ ! -e "$R/var/lib/motibeam/install-record.json" ] && ls -1qA "$R$UHOME" 2>/dev/null | grep -vqE '^\.(bashrc|bash_logout|profile|config|cache|local|pki|ssh|sudo_as_admin_successful|Xauthority|wget-hsts|lesshst|bash_history)$|^(Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|Bookshelf|install)$'; then
+if [ ! -e "$R/var/lib/motibeam/install-record.json" ] && ls -1qA "$R$UHOME" 2>/dev/null | grep -vqE '^\.(bashrc|bash_logout|profile|config|cache|local|pki|ssh|sudo_as_admin_successful|Xauthority|wget-hsts|lesshst|bash_history|xsession-errors|xsession-errors\.old)$|^(Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|Bookshelf|install)$'; then
   die "home directory has files beyond a fresh image; refusing (see docs/PI5_PILOT_INSTALL.md section 2)"
 fi
 echo "    card: ${size_gb} GB microSD, serial ending ${serial: -4}, first boot $age_days day(s) ago" | tee -a "$LOG"
@@ -295,6 +297,16 @@ step "6 audio: S330 speaker only, by name"
 install -D -m644 "$HERE/udev/72-motibeam-s330-no-capture.rules" "$R/etc/udev/rules.d/72-motibeam-s330-no-capture.rules"
 udevadm control --reload
 udevadm trigger --subsystem-match=sound --action=change
+if [ -z "$R" ]; then
+  udevadm settle
+  # A desktop ACL granted before the rule existed survives the change event:
+  # clear it now (the rule keeps it from coming back on boot, login or replug).
+  for idf in /proc/asound/card*/id; do
+    [ "$(cat "$idf")" = S330 ] || continue
+    c="${idf#/proc/asound/card}"; c="${c%/id}"
+    for n in /dev/snd/pcmC"$c"D*c; do [ -e "$n" ] && setfacl -b "$n"; done
+  done
+fi
 WPD="$R/etc/wireplumber/wireplumber.conf.d"
 install -D -m644 "$HERE/wireplumber/80-motibeam-s330-output-only.conf" "$WPD/80-motibeam-s330-output-only.conf"
 install -D -m644 "$HERE/wireplumber/90-motibeam-no-bt-audio.conf"      "$WPD/90-motibeam-no-bt-audio.conf"

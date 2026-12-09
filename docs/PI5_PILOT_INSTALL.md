@@ -27,7 +27,7 @@ Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.**
 | Accessibility config | `deploy/pi5/config/notification_beam.pilot.json` |
 | Wall unit (the only launcher) | `deploy/pi5/systemd/motibeam-wall.service` + `motibeam-wall.service.d/{90-privacy,91-pi5-audio}.conf` |
 | S330 capture block | `deploy/pi5/udev/72-motibeam-s330-no-capture.rules`. Syntax checked on the Pi 5 with `udevadm verify` (pass), not installed |
-| S330 by name, output only | `deploy/pi5/wireplumber/80-motibeam-s330-output-only.conf`, plus `90-motibeam-no-bt-audio.conf` |
+| S330 by name, output only | ALSA `sysdefault:CARD=S330` (wall drop-in and audible backend); `deploy/pi5/wireplumber/80-motibeam-s330-output-only.conf` disables input nodes, plus `90-motibeam-no-bt-audio.conf` |
 | Acceptance checks | `tools/pilot_verify.py` and `tools/device_audit.py --repo /opt/motibeam/wall --unit motibeam-wall.service` (now checks a release manifest) |
 | Pairing window | `deploy/pi5/pairing_session.sh open|close|status` |
 | Same-phone test helper (runs on the Pi 4) | `deploy/pi5/pi4_bt_isolation.sh isolate|restore|status` |
@@ -37,7 +37,7 @@ Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.**
 
 **Wall code change**, the only one: `MOTIBEAM_AUDIO_DEVICE`.
 - When unset, the wall keeps `hw:2,0`, so the Pi 4 is unchanged.
-- On the Pi 5 the drop-in sets it to `default`: PipeWire output, with the S330 chosen by name. The ALSA card number is never used.
+- On the Pi 5 the drop-in sets it to `sysdefault:CARD=S330`: ALSA output on the S330 chosen by card id (plug over dmix). Not PipeWire: PipeWire skips the S330 because its capture node is locked. The ALSA card number is never used.
 - The existing 19 + 4 wall tests still pass.
 
 ## 1. Requirements
@@ -49,9 +49,9 @@ Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.**
 | 3 | Single systemd startup | `motibeam-wall.service` (system unit, `graphical.target`); code root-owned in `/opt/motibeam/wall` with a SHA-256 `RELEASE` manifest | Sandbox PASS |
 | 4 | No duplicate startup | Installer moves any desktop autostart entry aside and disables the legacy units. `pilot_verify` FAILs unless exactly one wall process and no other launcher exist | Sandbox PASS (launcher moved aside); process count on hardware |
 | 5 | Native 1080p, subject to validation | Default `--display native`: EDID-preferred 1920×1080 on the SGD SX8, any `video=` override removed. `--display 720p` forces 1280×720. `pilot_verify` checks the current mode; legibility is checked by eye | Prepared; **visual validation on hardware** |
-| 6 | S330 identified by name | WirePlumber rule matches `alsa_card.usb-ANKER_Anker_PowerConf_S330*` (no serial number in the repo); default sink priority; wall uses `default`. `pilot_verify` checks the default sink's name | Prepared; hardware |
-| 7 | Capture restricted, playback kept | Layer 1: udev makes the S330 **capture** node root-only (mode 0000, no group, `uaccess` tag removed); playback nodes untouched. Layer 2: WirePlumber output-only profile and input nodes disabled. Layer 3: the S330's mute button | Rule syntax verified on the Pi 5; effect on hardware |
-| 8 | Unprivileged apps cannot record | `pilot_verify`: mode, owner and ACL of every S330 capture node. **Only if** those show it closed, an `open()` as `motibeam` must return EACCES. Also: no process holds a capture device; no S330 source in PipeWire | Hardware |
+| 6 | S330 identified by name | ALSA card id `S330`; wall and audible use `sysdefault:CARD=S330`. `pilot_verify` checks that the name is listed by `aplay -L` and that the S330 is absent from PipeWire | Bench 12-09 |
+| 7 | Capture restricted, playback kept | Layer 1: udev makes the S330 **capture** node root-only (mode 0000, no group, `uaccess` tag removed, assigned to a seat that never exists so no desktop ACL is granted at boot, login or replug, earlier ACLs cleared); playback nodes untouched. Layer 2: WirePlumber disables input nodes. Layer 3: the S330's mute button | Bench 12-09 |
+| 8 | Unprivileged apps cannot record | `pilot_verify`: mode, owner and ACL of every S330 capture node. **Only if** those show it closed, an `open()` as `motibeam` must return EACCES, and only then an `arecord` as `motibeam` must be refused with zero bytes read. Also: no process holds a capture device; S330 absent from PipeWire. `--audio-only` repeats this after a login and a replug | Bench 12-09 |
 | 9 | Bluetooth identity | `pilot_verify`: controller address ≠ the chip's boot default; `--compare-bt-with motibeam@192.168.1.203` reports only same/different. Addresses are never printed or stored | **Checked 12-08 on the current Pi 5 card: unique, and different from the Pi 4.** Re-check after install |
 | 10 | Notification Beam | ancs4linux (pinned and patched; patch markers asserted), bridge and health timer from `5ff110d`, LE-only controller, not pairable outside a window, Bluetooth audio profiles off | Sandbox PASS; hardware |
 | 11 | Accessibility dashboard | `dashboard_enabled: true`, counts only, cards `title`. Rendered by `notification_cards.py` in the wall commit | Config done; on-screen check on hardware |

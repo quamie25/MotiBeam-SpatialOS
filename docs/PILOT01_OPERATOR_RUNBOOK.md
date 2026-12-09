@@ -19,7 +19,7 @@ Mark every step done, with time.
 | SSH public key for Imager | `~/.ssh/id_ed25519.pub` (ED25519) on the Mac |
 | Raspberry Pi Imager | **Not installed on the Mac.** Install in step 3 |
 | Pre-install checks | `deploy/pi5/precheck.sh` (read-only). Run on the old card on 12-08: it correctly flagged it as the original card |
-| Sandboxed audio playback to the S330 | Tested on the Pi 5 on 12-08: PipeWire → S330, device nodes and network refused inside the sandbox |
+| Sandboxed audio playback to the S330 | Tested on the Pi 5 on 12-08 through PipeWire; from 12-09 playback is ALSA `sysdefault:CARD=S330` (see the manifest's bench amendment) |
 
 ## 1. Shopping (You)
 
@@ -134,11 +134,11 @@ Expected: no FAIL. The Bluetooth identity comparison with the Pi 4 is a separate
    ```bash
    ssh motibeam@mb-p001.local 'grep . /sys/class/rtc/rtc0/charging_voltage; sudo dmesg | grep "setting system clock"'
    ```
-   Expected: 3000000. The power-cut test (checklist D) is done before the 24 h evaluation:
-   1. Disconnect Wi-Fi (`nmcli radio wifi off`).
-   2. Unplug for 10 minutes.
-   3. Power on: the clock must be correct.
-   4. Turn Wi-Fi back on.
+   Expected: 3000000. The power-cut test (checklist D) is done before the 24 h evaluation. Network time is switched off rather than Wi-Fi, so SSH still works and nothing can correct the clock before it is read:
+   1. `sudo timedatectl set-ntp false`, then `sudo poweroff`; unplug when the green LED stops.
+   2. Leave it unplugged for 10 minutes.
+   3. Power on. Before anything else: `timedatectl show -p NTPSynchronized --value` must be `no`, the kernel log must show the clock set from the RTC, and the Pi's `date +%s` must match the Mac's within a few seconds.
+   4. `sudo timedatectl set-ntp true`.
 3. **S330 sound:** run each, listening from the seat:
    ```bash
    ssh motibeam@mb-p001.local 'python3 -I /opt/motibeam/wall/motibeam_audible.py --demo tone'
@@ -148,6 +148,11 @@ Expected: no FAIL. The Bluetooth identity comparison with the Pi 4 is a separate
    ```
    - **You:** each alert is heard. The voice is understandable at the volume used.
    - The S330 microphone indicator never lights. The microphone stays blocked (verified in step 9).
+   - Repeat the microphone checks after a desktop logout and login at the Pi, and after unplugging and reconnecting the S330:
+     ```bash
+     ssh -t motibeam@mb-p001.local 'sudo python3 -I /opt/motibeam/wall/tools/pilot_verify.py --audio-only'
+     ```
+     Every line must be PASS, including "unprivileged record attempt reads zero samples".
 4. **Display:** from the seating position, the three tiles and the clock are readable. Photo for checklist D. If the text is too small, re-run step 8 with `--display 720p`.
 
 ## 11. Not before 12-10 morning: phone tests

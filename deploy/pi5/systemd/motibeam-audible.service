@@ -1,6 +1,7 @@
 # MotiBeam audible notifications (Pilot 01 candidate). Output only.
 # Installed and enabled only with install_pilot.sh --with-audible; idles while
-# audio_mode is "silent". Plays through PipeWire (the S330 by name).
+# audio_mode is "silent". Plays through ALSA on the S330 by card id
+# (sysdefault:CARD=S330, shared with the wall via dmix), not PipeWire.
 [Unit]
 Description=MotiBeam audible notifications (tones / generic phrases)
 After=motibeam-notification-bridge.service sound.target
@@ -15,16 +16,19 @@ Environment=HOME=/home/motibeam
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONNOUSERSITE=1
+Environment=MOTIBEAM_AUDIO_DEVICE=sysdefault:CARD=S330
+SupplementaryGroups=audio
 ExecStart=/usr/bin/python3 -I /opt/motibeam/wall/motibeam_audible.py
 Restart=always
 RestartSec=10
 UMask=0077
-# No network and no direct device access: sound goes through the PipeWire
-# socket in /run/user/1000, which cannot hand out the S330 microphone
-# (WirePlumber output-only profile; udev keeps the capture node root-only).
+# No network. Devices: ALSA sound nodes only (the device cgroup allows the
+# class; the S330 capture node itself stays mode 0000 root:root with no ACL,
+# so this unprivileged process cannot open it).
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 DevicePolicy=closed
+DeviceAllow=char-alsa rw
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

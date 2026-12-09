@@ -210,8 +210,11 @@ def audit_sensors():
     out("INFO", "audio capture devices present", ", ".join(caps) or "none")
     h = holders(r"/dev/snd/pcmC\d+D\d+c")
     out("FAIL" if h else "PASS", "microphone capture open", ", ".join(h) or "no process holds a capture device")
-    rule = "/etc/udev/rules.d/90-motibeam-no-voice-mic.rules"
-    out("PASS" if os.path.exists(rule) else "WARN", "udev microphone block", rule if os.path.exists(rule) else "absent")
+    # Pi 4: the voice microphone rule. Pi 5 pilot: the S330 capture-node rule
+    # (deploy/pi5/udev/), which pilot_verify.py proves effective.
+    rules = [r for r in ("/etc/udev/rules.d/90-motibeam-no-voice-mic.rules",
+                         "/etc/udev/rules.d/72-motibeam-s330-no-capture.rules") if os.path.exists(r)]
+    out("PASS" if rules else "WARN", "udev microphone block", ", ".join(rules) or "absent")
     h = holders(r"/dev/(video\d+|media\d+)")
     out("FAIL" if h else "PASS", "camera/video device open", ", ".join(h) or "none")
     cam = sh("vcgencmd get_camera 2>/dev/null").strip() or sh("rpicam-hello --list-cameras 2>&1 | head -2").strip()

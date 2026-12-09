@@ -91,6 +91,12 @@ refuse "a wrong fresh-card confirmation" --wall-commit "$WALL" --beam baseline -
 mkdir -p "$R/home/motibeam/old-project"
 refuse "a used home directory" "${OK[@]}"
 rmdir "$R/home/motibeam/old-project"
+touch "$R/home/motibeam/.xsession-errors.1"
+refuse "an unlisted desktop log (.xsession-errors.1)" "${OK[@]}"
+rm "$R/home/motibeam/.xsession-errors.1"
+# The two desktop session logs a fresh Pi OS desktop writes at first login stay
+# in place for the install below, which must accept them.
+touch "$R/home/motibeam/.xsession-errors" "$R/home/motibeam/.xsession-errors.old"
 refuse "no --beam choice" --wall-commit "$WALL" --confirm-fresh-card "$TOKEN"
 refuse "a branch name instead of a commit id" --wall-commit pilot01/pi5-install --beam baseline --confirm-fresh-card "$TOKEN"
 refuse "a commit other than the checkout's HEAD" --wall-commit "$(git -C "$REPO" rev-parse HEAD~1)" --beam baseline --confirm-fresh-card "$TOKEN"
@@ -103,6 +109,7 @@ echo "== install (RC3 residential: residential build, accessibility interface, a
 run --wall-commit "$WALL" --beam residential --interface accessibility --with-audible --with-speech --confirm-fresh-card "$TOKEN" > "$T/install.out" 2>&1 || { tail -30 "$T/install.out"; exit 1; }
 grep -q "espeak-ng" "$CALLS" && echo "PASS espeak-ng requested from apt (approved for bench)"
 grep -q "running the installer exported from reviewed commit $WALL" "$T/install.out" && echo "PASS ran from the reviewed-commit archive"
+grep -q "^==> 2 packages" "$T/install.out" && [ -e "$R/home/motibeam/.xsession-errors.old" ] && echo "PASS fresh card with .xsession-errors and .xsession-errors.old accepted"
 tail -2 "$T/install.out"
 echo "== second run (residential build; idempotent)"
 run --wall-commit "$WALL" --beam residential --confirm-fresh-card "$TOKEN" > "$T/install2.out" 2>&1 || { tail -30 "$T/install2.out"; exit 1; }

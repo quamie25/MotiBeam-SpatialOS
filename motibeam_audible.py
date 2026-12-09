@@ -3,7 +3,9 @@
 
     motibeam-audible.service -> python3 -I /opt/motibeam/wall/motibeam_audible.py
 
-Output only: tones through the default PipeWire output (the S330 by name), and
+Output only: tones through ALSA on the S330 by card id (MOTIBEAM_AUDIO_DEVICE,
+default sysdefault:CARD=S330; not PipeWire, which skips the S330 because its
+capture node is locked), and
 generic spoken phrases ("Missed call.", "Incoming call. Answer on your iPhone.")
 when an offline speech engine is installed (espeak-ng; needs owner approval).
 Without one, "generic" falls back to tones. Never opens a microphone, never
@@ -63,7 +65,7 @@ class TonesOnly(PiBackend):  # noqa: D101
         return False
 
     def available(self):
-        return bool(shutil.which("pw-play"))
+        return bool(shutil.which("aplay"))
 
 
 def make_backend(cfg, log=log):
