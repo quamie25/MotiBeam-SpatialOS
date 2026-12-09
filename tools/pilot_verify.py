@@ -214,6 +214,8 @@ def check_bluetooth(compare_host, expect_bonds=None):
     out("PASS" if active("motibeam-notif-health.timer") else "FAIL", "health snapshot timer active")
     o, _ = sh("bluetoothctl show")
     out("PASS" if re.search(r"Pairable: no", o) else "FAIL", "not pairable outside a pairing session")
+    e = enabled("motibeam-bt-not-pairable.service")
+    out("PASS" if e == "enabled" else "FAIL", "pairing switched off after every Bluetooth start", e or "not installed")
     out("PASS" if re.search(r"Discoverable: no", o) else "FAIL", "not discoverable")
     bonds = [p for p in glob.glob("/var/lib/bluetooth/*/*") if re.search(r"/([0-9A-F]{2}:){5}[0-9A-F]{2}$", p)]
     if expect_bonds is None:

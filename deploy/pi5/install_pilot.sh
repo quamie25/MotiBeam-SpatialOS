@@ -22,7 +22,8 @@
 #   3 code        wall -> /opt/motibeam/wall (root-owned, RELEASE manifest);
 #                 bridge + health snapshot + eval tools -> /opt/motibeam
 #   4 ancs4linux  pinned upstream commit + MotiBeam patch, exact dependency pins
-#   5 bluetooth   LE-only controller, service enabled, not pairable/discoverable
+#   5 bluetooth   LE-only controller, service enabled, not pairable/discoverable;
+#                 pairing switched off again after every bluetoothd start
 #   6 audio       S330: capture node root-only with no desktop ACL (udev); output
 #                 through ALSA by name (sysdefault:CARD=S330), not PipeWire, which
 #                 ignores a card whose capture node is locked; WirePlumber creates
@@ -286,6 +287,11 @@ systemctl --global disable ancs4linux-desktop-integration.service 2>/dev/null ||
 # ------------------------------------------------------------------ 5 bluetooth
 step "5 bluetooth (LE-only, not pairable)"
 set_controller_le "$R/etc/bluetooth/main.conf"
+# Not pairable after every bluetoothd start (BlueZ makes it pairable each time).
+install -D -m755 "$HERE/bt_not_pairable.sh" "$R/usr/local/sbin/motibeam-bt-not-pairable"
+install -D -m644 "$HERE/systemd/motibeam-bt-not-pairable.service" "$R/etc/systemd/system/motibeam-bt-not-pairable.service"
+systemctl daemon-reload
+systemctl enable motibeam-bt-not-pairable.service
 systemctl enable bluetooth.service
 systemctl restart bluetooth.service
 sleep 2
@@ -395,7 +401,7 @@ rec = {"installed": time.time(), "boot_id": boot, "wall": "$FULL", "beam": "$BEA
        "units_sha256": {u: h(root + "/etc/systemd/system/" + u) for u in (
            "motibeam-wall.service", "motibeam-wall.service.d/90-privacy.conf",
            "motibeam-wall.service.d/91-pi5-audio.conf", "motibeam-wall.service.d/92-interface.conf",
-           "motibeam-notification-bridge.service")}}
+           "motibeam-notification-bridge.service", "motibeam-bt-not-pairable.service")}}
 open(root + "/var/lib/motibeam/install-record.json", "w").write(json.dumps(rec, indent=1) + "\n")
 PY
 chmod 644 "$R/var/lib/motibeam/install-record.json"

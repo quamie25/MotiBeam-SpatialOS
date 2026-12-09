@@ -1,0 +1,17 @@
+# MotiBeam Pilot 01: not pairable after every Bluetooth start.
+# BlueZ makes the controller pairable whenever bluetoothd starts (boot, restart).
+# This runs after each start (WantedBy + PartOf bluetooth.service) and switches
+# pairing off. Pairing a phone: deploy/pi5/pairing_session.sh open / close.
+# Revert: systemctl disable --now motibeam-bt-not-pairable.service
+[Unit]
+Description=MotiBeam: Bluetooth not pairable outside a pairing session
+After=bluetooth.service
+PartOf=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/motibeam-bt-not-pairable
+
+[Install]
+WantedBy=bluetooth.service

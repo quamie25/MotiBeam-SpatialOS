@@ -130,6 +130,7 @@ class Isolation(Base):
         with open(os.path.join(self.d, "delivery_metrics.jsonl"), "w") as f:
             f.write(json.dumps({"event": "multiple_devices", "devices": ["a", "b"]}) + "\n")
         pv.sh = lambda cmd, user=False, timeout=20: ("Pairable: no\nDiscoverable: no\n", 0)
+        pv.enabled = lambda u: "enabled"
         pv.active = lambda u: True
         pv.bt_addr = lambda: None
         pv.check_bluetooth(None)
@@ -141,6 +142,18 @@ class Isolation(Base):
         pv.bt_addr = lambda: None
         pv.check_bluetooth(None)
         self.assertIn("not pairable outside a pairing session", self.fails())
+
+    def test_pairable_off_unit_required(self):
+        pv.sh = lambda cmd, user=False, timeout=20: ("Pairable: no\nDiscoverable: no\n", 0)
+        pv.enabled = lambda u: "disabled" if u == "motibeam-bt-not-pairable.service" else "enabled"
+        pv.active = lambda u: True
+        pv.bt_addr = lambda: None
+        pv.check_bluetooth(None)
+        self.assertIn("pairing switched off after every Bluetooth start", self.fails())
+        pv.results.clear()
+        pv.enabled = lambda u: "enabled"
+        pv.check_bluetooth(None)
+        self.assertNotIn("pairing switched off after every Bluetooth start", self.fails())
 
 
 if __name__ == "__main__":
