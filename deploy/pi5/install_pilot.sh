@@ -53,6 +53,7 @@ VERIFY=1
 BEAM_PROFILE=""
 INTERFACE=spatial
 RTC_BATTERY=0
+WITH_SPEECH=0
 FRESH_TOKEN=""
 CARD_AGE_DAYS=14
 ORIG_ARGS=("$@")
@@ -65,6 +66,7 @@ while [ $# -gt 0 ]; do
     --display) DISPLAY_MODE="$2"; shift 2 ;;
     --with-audible) WITH_AUDIBLE=1; shift ;;
     --no-verify) VERIFY=0; shift ;;
+    --with-speech) WITH_SPEECH=1; shift ;;
     --beam) BEAM_PROFILE="$2"; shift 2 ;;
     --interface) INTERFACE="$2"; shift 2 ;;
     --rtc-battery) RTC_BATTERY=1; shift ;;
@@ -75,6 +77,12 @@ while [ $# -gt 0 ]; do
 done
 case "$DISPLAY_MODE" in native|720p) ;; *) echo "--display native|720p" >&2; exit 2 ;; esac
 [ -n "$WALL" ] || { echo "--wall-commit <FULL_SHA> is required" >&2; exit 2; }
+# Verification is mandatory on real hardware: --no-verify exists only for the
+# sandbox rehearsal (MOTIBEAM_ROOT set), where there is no system to verify.
+if [ "$VERIFY" = 0 ] && [ -z "${MOTIBEAM_ROOT:-}" ]; then
+  echo "REFUSED: --no-verify is only allowed in the sandbox; installation always ends with pilot_verify" >&2; exit 1
+fi
+[ "$WITH_SPEECH" = 1 ] && [ "$WITH_AUDIBLE" != 1 ] && { echo "--with-speech needs --with-audible" >&2; exit 2; }
 [[ "$WALL" =~ ^[0-9a-f]{40}$ ]] || { echo "--wall-commit must be a full 40-character commit id (no branch names)" >&2; exit 2; }
 case "$BEAM_PROFILE" in
   baseline)    BEAM_COMMIT="$BEAM_BASELINE_COMMIT" ;;
@@ -168,7 +176,11 @@ step "2 packages"
 PKGS="git python3-venv python3-pygame python3-requests python3-numpy python3-dbus python3-gi \
 bluez pipewire pipewire-alsa pipewire-pulse wireplumber alsa-utils acl wlr-randr"
 apt-get update -q
+# espeak-ng: offline speech for generic announcements (owner approval 12-08, bench).
+[ "$WITH_SPEECH" = 1 ] && PKGS="$PKGS espeak-ng"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q $PKGS
+for p in $PKGS; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" \
+  || die "package $p is not installed after apt-get"; done
 apt-mark hold bluez pipewire wireplumber >/dev/null
 mkdir -p "$R/opt/motibeam"
 : > "$R/opt/motibeam/MANIFEST.apt"
@@ -375,7 +387,7 @@ rec = {"installed": time.time(), "boot_id": boot, "wall": "$FULL", "beam": "$BEA
 open(root + "/var/lib/motibeam/install-record.json", "w").write(json.dumps(rec, indent=1) + "\n")
 PY
 chmod 644 "$R/var/lib/motibeam/install-record.json"
-if [ "$VERIFY" = 1 ] && [ -z "$R" ]; then
+if [ -z "$R" ]; then
   sleep 15
   step "verify"
   rc=0
@@ -390,4 +402,4 @@ if [ "$VERIFY" = 1 ] && [ -z "$R" ]; then
     || echo "INSTALL FINISHED WITH FAIL LINES (rc=$rc)" | tee -a "$LOG"
   exit "$rc"
 fi
-echo "INSTALL STEPS DONE (verification skipped)" | tee -a "$LOG"
+echo "SANDBOX: install steps done (no system to verify)" | tee -a "$LOG"

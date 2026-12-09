@@ -18,6 +18,7 @@ import os
 import shutil
 import signal
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,34 +75,42 @@ def make_backend(cfg, log=log):
     return TonesOnly()
 
 
-def main():
-    running = [True]
-    signal.signal(signal.SIGTERM, lambda *_: running.__setitem__(0, False))
-    cfg, cfg_m = pilot_config(), None
-    speaker = Speaker(make_backend(cfg), cfg, log=log).start()
-    cfg_m = os.path.getmtime(CONFIG) if os.path.exists(CONFIG) else None
-    feed = Follower(METRICS)
+def run(stop, make=None, config=CONFIG, metrics=METRICS, period=0.5):
+    """Service loop until stop (threading.Event) is set. Testable: the backend
+    factory and the file paths can be replaced."""
+    make = make or make_backend
+    cfg = pilot_config(config)
+    cfg_m = os.path.getmtime(config) if os.path.exists(config) else None
+    speaker = Speaker(make(cfg), cfg, log=log).start()
+    feed = Follower(metrics)                  # from the end: a restart never replays
     log("started, mode %s" % cfg["audio_mode"])
-    while running[0]:
+    while not stop.is_set():
         try:
-            m = os.path.getmtime(CONFIG) if os.path.exists(CONFIG) else None
+            m = os.path.getmtime(config) if os.path.exists(config) else None
             if m != cfg_m:
-                new = pilot_config()
-                speaker.backend = make_backend(new)
+                new = pilot_config(config)
+                speaker.backend = make(new)
                 if new["audio_mode"] != cfg["audio_mode"]:
                     log("mode %s" % new["audio_mode"])
                 cfg, cfg_m = new, m
                 speaker.set_config(cfg)
+            recs = feed.records()
             if cfg["audio_mode"] != "silent":
-                for rec in feed.records():
+                for rec in recs:
                     dispatch(rec, speaker)
-            else:
-                feed.records()                    # stay at the end; never replay later
             speaker._call(speaker.ann.tick, time.time())   # link-loss timing
         except Exception as e:
             log("loop error %s" % type(e).__name__)
-        time.sleep(0.5)
+        stop.wait(period)
     speaker.close()
+    return speaker
+
+
+def main():
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    run(stop)
     return 0
 
 

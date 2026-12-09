@@ -77,7 +77,7 @@ class Dispatch(unittest.TestCase):
         dispatch({"event": "shown", "id": 1, "category": "missed_call", "app": "Phone"}, sp, now=NOON)
         played = drain(sp, NOON)
         speech = [p[1] for p in played if p[0] == "speech"]
-        self.assertEqual(speech, ["Missed call."])
+        self.assertEqual(speech, ["You have a missed call."])
 
     def test_ignores_other_categories_and_events(self):
         sp = self.sp("tone")
@@ -142,3 +142,123 @@ class PilotConfig(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Service(unittest.TestCase):
+    """The real service loop (motibeam_audible.run) with a recording backend."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.cfg = os.path.join(self.d, "cfg.json")
+        self.met = os.path.join(self.d, "delivery_metrics.jsonl")
+        self.backends = []
+
+    def config(self, **kw):
+        c = {"audio_mode": "generic", "audio_gather_s": 0, "quiet_hours": {"start": "", "end": ""}}
+        c.update(kw)
+        with open(self.cfg, "w") as f:
+            json.dump(c, f)
+        os.utime(self.cfg, (time.time() + len(self.backends), time.time() + len(self.backends)))
+
+    def append(self, *recs):
+        with open(self.met, "a") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+
+    def make(self, cfg):
+        b = RecordingBackend()
+        self.backends.append(b)
+        return b
+
+    def start(self):
+        import threading
+        self.stop = threading.Event()
+        self.t = threading.Thread(target=lambda: setattr(self, "sp", svc.run(
+            self.stop, make=self.make, config=self.cfg, metrics=self.met, period=0.05)))
+        self.t.start()
+        time.sleep(0.2)
+
+    def finish(self):
+        time.sleep(0.6)
+        self.stop.set()
+        self.t.join(5)
+        return [p[1] for b in self.backends for p in b.played if p[0] == "speech"]
+
+    def test_end_to_end_generic_and_restart_never_replays(self):
+        self.config()
+        self.append({"event": "shown", "id": 1, "category": "call"})     # before start: history
+        self.start()
+        self.append({"event": "shown", "id": 2, "category": "missed_call", "app": "Phone"})
+        said = self.finish()
+        self.assertEqual(said, ["You have a missed call."])
+        self.start()                                                      # service restart
+        self.append({"event": "shown", "id": 3, "category": "voicemail"})
+        said = self.finish()
+        self.assertEqual(said, ["You have a missed call.", "You have a voicemail."])
+
+    def test_duplicate_records_announced_once(self):
+        self.config()
+        self.start()
+        self.append(*[{"event": "shown", "id": 7, "category": "message"}] * 3)
+        self.assertEqual(self.finish(), ["You have a new message."])
+
+    def test_switching_to_silent_stops_announcements(self):
+        self.config()
+        self.start()
+        self.config(audio_mode="silent")
+        time.sleep(0.3)
+        self.append({"event": "shown", "id": 8, "category": "message"})
+        self.assertEqual(self.finish(), [])
+
+    def test_rotation_while_running(self):
+        self.config()
+        self.append({"event": "bridge_start"})
+        self.start()
+        os.replace(self.met, self.met + ".1")
+        self.append({"event": "shown", "id": 9, "category": "message"})
+        self.assertEqual(self.finish(), ["You have a new message."])
+
+    def test_unavailable_output_never_stops_the_service(self):
+        class Broken(RecordingBackend):
+            def play_wav(self, data, volume):
+                raise OSError("no output device")
+
+            def speak(self, text, rate, volume):
+                raise OSError("no output device")
+        self.make = lambda cfg: Broken()
+        self.config()
+        self.start()
+        self.append({"event": "shown", "id": 10, "category": "message"})
+        time.sleep(0.4)
+        self.assertTrue(self.t.is_alive(), "service keeps running")
+        self.finish()
+        self.assertGreaterEqual(self.sp.errors, 1)
+
+    def test_no_pw_play_means_not_available(self):
+        orig = svc.shutil.which
+        svc.shutil.which = lambda name: None
+        try:
+            self.assertFalse(svc.TonesOnly().available())
+        finally:
+            svc.shutil.which = orig
+
+    def test_disconnect_and_reconnect_phrases(self):
+        sp = Speaker(RecordingBackend(), dict(CFG, audio_mode="generic", audio_link_loss_delay_s=0))
+        dispatch({"event": "link_state", "state": "synced"}, sp, now=NOON)
+        dispatch({"event": "link_state", "state": "disconnected"}, sp, now=NOON + 1)
+        sp.ann.tick(NOON + 2)
+        drain(sp, NOON + 2)
+        dispatch({"event": "link_state", "state": "synced"}, sp, now=NOON + 60)
+        drain(sp, NOON + 60)
+        said = [p[1] for p in sp.backend.played if p[0] == "speech"]
+        self.assertEqual(said, ["Your phone is disconnected.", "Your phone is connected again."])
+
+    def test_quiet_hours_only_calls(self):
+        night = time.mktime((2026, 12, 8, 23, 30, 0, 0, 0, -1))
+        sp = Speaker(RecordingBackend(), dict(CFG, audio_mode="generic", calls_bypass_quiet_hours=True))
+        dispatch({"event": "shown", "id": 1, "category": "message"}, sp, now=night)
+        dispatch({"event": "shown", "id": 2, "category": "call"}, sp, now=night)
+        drain(sp, night)
+        said = [p[1] for p in sp.backend.played if p[0] == "speech"]
+        self.assertEqual(said, ["Incoming call."])

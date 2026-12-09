@@ -60,14 +60,14 @@ class Modes(unittest.TestCase):
         sp = speaker()
         sp.notification(1, "message", sender="Sample Contact", now=T0)
         drain(sp, T0)
-        self.assertEqual(spoken(sp), ["New message."])
+        self.assertEqual(spoken(sp), ["You have a new message."])
         self.assertEqual(sp.backend.played[0][0], "tone")         # attention tone first
 
     def test_personal_needs_opt_in_and_names_privacy(self):
         for cfg, want in (
-                ({"audio_mode": "personal"}, "New message."),
-                ({"audio_mode": "personal", "audio_personal_opt_in": True}, "New message."),
-                ({"audio_mode": "personal", "dashboard_privacy": "names"}, "New message."),
+                ({"audio_mode": "personal"}, "You have a new message."),
+                ({"audio_mode": "personal", "audio_personal_opt_in": True}, "You have a new message."),
+                ({"audio_mode": "personal", "dashboard_privacy": "names"}, "You have a new message."),
                 ({"audio_mode": "personal", "audio_personal_opt_in": True, "dashboard_privacy": "names"},
                  "New message from Sample Contact.")):
             sp = speaker(**cfg)
@@ -141,7 +141,7 @@ class Rules(unittest.TestCase):
         sp.sync_complete({"missed_call": 1, "message": 2, "social": 9}, now=T0 + 603)
         sp.sync_complete({"missed_call": 1, "message": 2}, now=T0 + 604)   # second: ignored
         drain(sp, T0 + 604)
-        self.assertEqual(spoken(sp)[-2:], ["Your iPhone is connected again.",
+        self.assertEqual(spoken(sp)[-2:], ["Your phone is connected again.",
                                            "While your iPhone was away: 1 missed call and 2 messages."])
         self.assertEqual(sum("away" in s for s in spoken(sp)), 1)
 
@@ -150,14 +150,14 @@ class Rules(unittest.TestCase):
         for i in range(3):
             sp.notification(i, "message", sender="A", now=T0 + i)
         drain(sp, T0 + 3)
-        self.assertEqual(spoken(sp), ["3 new messages."])
+        self.assertEqual(spoken(sp), ["You have 3 new messages."])
         sp = speaker(audio_mode="personal", audio_personal_opt_in=True, dashboard_privacy="names")
         for i in range(2):
             sp.notification(i, "message", sender="Sample Contact", now=T0 + i)
         sp.notification(9, "missed_call", sender="Sample Caller", now=T0 + 2)
         sp.notification(10, "missed_call", sender="Someone Else", now=T0 + 3)
         drain(sp, T0 + 4)
-        self.assertEqual(spoken(sp), ["2 missed calls.", "2 new messages from Sample Contact."])
+        self.assertEqual(spoken(sp), ["You have 2 missed calls.", "2 new messages from Sample Contact."])
 
     def test_burst_is_gathered_into_one(self):
         sp = speaker(audio_gather_s=4)
@@ -166,7 +166,7 @@ class Rules(unittest.TestCase):
         sp.notification(2, "message", now=T0 + 2)
         sp.notification(3, "message", now=T0 + 3)
         self.assertEqual(drain(sp, T0 + 4), ["message"])
-        self.assertEqual(spoken(sp), ["3 new messages."])
+        self.assertEqual(spoken(sp), ["You have 3 new messages."])
         sp.notification(4, "call", now=T0 + 10)               # calls never wait
         self.assertEqual(drain(sp, T0 + 10), ["call"])
 
@@ -203,7 +203,7 @@ class Calls(unittest.TestCase):
         self.assertEqual(drain(sp, T0 + 20.5), [])           # wait for a missed call
         sp.notification(3, "missed_call", now=T0 + 21)
         self.assertEqual(drain(sp, T0 + 25), ["missed_call", "message"])
-        self.assertEqual(spoken(sp), ["Incoming call. Answer on your iPhone.", "Missed call.", "New message."])
+        self.assertEqual(spoken(sp), ["Incoming call.", "You have a missed call.", "You have a new message."])
 
     def test_call_interrupts_speech_and_message_is_requeued(self):
         hold = threading.Event()
@@ -225,7 +225,7 @@ class Calls(unittest.TestCase):
         self.assertEqual(drain(sp, T0 + 2), ["call"])
         sp.removed(2, now=T0 + 5)
         self.assertEqual(drain(sp, T0 + 6), ["message"])      # spoken after the call
-        self.assertEqual(spoken(sp), ["New message.", "Incoming call. Answer on your iPhone.", "New message."])
+        self.assertEqual(spoken(sp), ["You have a new message.", "Incoming call.", "You have a new message."])
 
 
 class Cancel(unittest.TestCase):
@@ -235,7 +235,7 @@ class Cancel(unittest.TestCase):
         sp.notification(2, "message", now=T0 + 1)
         sp.removed(1, now=T0 + 2)
         drain(sp, T0 + 2)
-        self.assertEqual(spoken(sp), ["New message."])        # 2 -> 1
+        self.assertEqual(spoken(sp), ["You have a new message."])        # 2 -> 1
         sp = speaker()
         sp.notification(1, "voicemail", now=T0)
         sp.removed(1, now=T0 + 1)
@@ -287,8 +287,8 @@ class Connection(unittest.TestCase):
         self.assertEqual(drain(sp, T0 + 1201), [])            # no "connected again" either
         sp.link("disconnected", now=T0 + 2500)                # > 30 min after the last one
         self.assertEqual(drain(sp, T0 + 2700), ["link_lost"])
-        self.assertEqual(spoken(sp)[:2], ["Your iPhone is not connected. Check Bluetooth on your iPhone.",
-                                          "Your iPhone is connected again."])
+        self.assertEqual(spoken(sp)[:2], ["Your phone is disconnected.",
+                                          "Your phone is connected again."])
 
     def test_restored_before_loss_announced_cancels_it(self):
         sp = speaker()
@@ -321,7 +321,7 @@ class Robustness(unittest.TestCase):
                 break
             time.sleep(0.01)
         sp.close()
-        self.assertEqual(spoken(sp), ["New message."])
+        self.assertEqual(spoken(sp), ["You have a new message."])
 
 
 class Privacy(unittest.TestCase):

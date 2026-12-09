@@ -59,12 +59,12 @@ Quiet hours and `calls_bypass_quiet_hours` are the bridge's existing settings.
 
 | Event | Generic | Personal (opt-in) | Tone (one pitch, 660 Hz) |
 |---|---|---|---|
-| Incoming call | Incoming call. Answer on your iPhone. | Incoming call from *name*. Answer on your iPhone. | 2 × 4 pulses |
-| New message | New message. / *n* new messages. | New message from *name*. | 1 pulse |
-| Missed call | Missed call. | Missed call from *name*. | 2 pulses |
-| Voicemail | New voicemail. | New voicemail from *name*. | 2 pulses |
-| Connection loss | Your iPhone is not connected. Check Bluetooth on your iPhone. | same | 1 long low pulse (440 Hz) |
-| Connection restored | Your iPhone is connected again. | same | 2 short pulses |
+| Incoming call | Incoming call. | Incoming call from *name*. Answer on your iPhone. | 2 × 4 pulses |
+| New message | You have a new message. / You have *n* new messages. | New message from *name*. | 1 pulse |
+| Missed call | You have a missed call. | Missed call from *name*. | 2 pulses |
+| Voicemail | You have a voicemail. | New voicemail from *name*. | 2 pulses |
+| Connection loss | Your phone is disconnected. | same | 1 long low pulse (440 Hz) |
+| Connection restored | Your phone is connected again. | same | 2 short pulses |
 | Summary (optional) | While your iPhone was away: 1 missed call and 3 messages. | same (counts only) | 1 pulse |
 
 Message text is never spoken: the API has no parameter for it.

@@ -28,6 +28,7 @@ printf '#!/bin/bash\necho "ss $*" >> "$CALLS"\necho "tcp LISTEN 0 128 0.0.0.0:22
 cat > "$S/dpkg-query" <<'X'
 #!/bin/bash
 echo "dpkg-query $*" >> "$CALLS"; p="${@: -1}"
+case "$*" in *Status*) printf 'install ok installed'; exit 0;; esac
 . "$PINS"; for x in $APT_PINS; do [ "${x%%=*}" = "$p" ] && { printf '%s' "${x#*=}"; exit 0; }; done; printf 'other'
 X
 cat > "$S/id" <<'X'
@@ -94,8 +95,13 @@ refuse "no --beam choice" --wall-commit "$WALL" --confirm-fresh-card "$TOKEN"
 refuse "a branch name instead of a commit id" --wall-commit pilot01/pi5-install --beam baseline --confirm-fresh-card "$TOKEN"
 refuse "a commit other than the checkout's HEAD" --wall-commit "$(git -C "$REPO" rev-parse HEAD~1)" --beam baseline --confirm-fresh-card "$TOKEN"
 
-echo "== install (baseline build, native display, with audible)"
-run "${OK[@]}" --with-audible > "$T/install.out" 2>&1 || { tail -30 "$T/install.out"; exit 1; }
+if bash "$REPO/deploy/pi5/install_pilot.sh" "${OK[@]}" --no-verify >"$T/refuse.out" 2>&1; then echo "FAIL: --no-verify accepted outside the sandbox"; exit 1
+else echo "PASS refused: --no-verify outside the sandbox ($(head -1 "$T/refuse.out" | cut -c1-80))"; fi
+refuse "--with-speech without --with-audible" "${OK[@]}" --with-speech
+
+echo "== install (RC3 residential: residential build, accessibility interface, audible + speech)"
+run --wall-commit "$WALL" --beam residential --interface accessibility --with-audible --with-speech --confirm-fresh-card "$TOKEN" > "$T/install.out" 2>&1 || { tail -30 "$T/install.out"; exit 1; }
+grep -q "espeak-ng" "$CALLS" && echo "PASS espeak-ng requested from apt (approved for bench)"
 grep -q "running the installer exported from reviewed commit $WALL" "$T/install.out" && echo "PASS ran from the reviewed-commit archive"
 tail -2 "$T/install.out"
 echo "== second run (residential build; idempotent)"

@@ -7,12 +7,13 @@ opt-in (see policy.personal_allowed).
 import re
 
 GENERIC = {
-    "call": "Incoming call. Answer on your iPhone.",
-    "message": ("New message.", "{n} new messages."),
-    "missed_call": ("Missed call.", "{n} missed calls."),
-    "voicemail": ("New voicemail.", "{n} new voicemails."),
-    "link_lost": "Your iPhone is not connected. Check Bluetooth on your iPhone.",
-    "link_restored": "Your iPhone is connected again.",
+    # Pilot 01 wording (owner, 2026-12-08). No names, no message text.
+    "call": "Incoming call.",
+    "message": ("You have a new message.", "You have {n} new messages."),
+    "missed_call": ("You have a missed call.", "You have {n} missed calls."),
+    "voicemail": ("You have a voicemail.", "You have {n} voicemails."),
+    "link_lost": "Your phone is disconnected.",
+    "link_restored": "Your phone is connected again.",
 }
 
 PERSONAL = {
