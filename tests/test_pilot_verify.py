@@ -125,6 +125,26 @@ class DataOnDisk(Base):
         self.assertNotIn("private words", blob)
 
 
+class Startup(Base):
+    def test_helper_units_are_not_second_wall_launchers(self):
+        units = ["motibeam-wall.service enabled", "motibeam-bt-not-pairable.service enabled",
+                 "motibeam-audible.service enabled", "motibeam-spatial-os.service enabled"]
+        pv.sh = lambda cmd, user=False, timeout=20: (
+            "\n".join(units) if "list-unit-files" in cmd else
+            "1 python3 -u spatial_os.py" if cmd.startswith("ps") else "", 0)
+        pv.active = lambda u: True
+        pv.enabled = lambda u: "enabled"
+        real_glob = pv.glob.glob
+        pv.glob.glob = lambda pat: []          # no autostart files (and no /home automount on macOS)
+        try:
+            pv.check_startup()
+        finally:
+            pv.glob.glob = real_glob
+        r = {x["check"]: x for x in pv.results}
+        self.assertEqual(r["no second wall launcher (systemd)"]["level"], "FAIL")
+        self.assertEqual(r["no second wall launcher (systemd)"]["detail"], "motibeam-spatial-os.service")
+
+
 class Isolation(Base):
     def test_second_phone_event_fails(self):
         with open(os.path.join(self.d, "delivery_metrics.jsonl"), "w") as f:

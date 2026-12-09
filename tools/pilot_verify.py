@@ -53,6 +53,8 @@ WALL_PROGRAMS = r"(spatial_os|wall_accessibility)\.py"
 # name (baseline build). Bodies are empty or "1 notification".
 GENERIC_TITLES = {"Incoming call", "Missed call", "Voicemail", "New message"}
 S330_ID = "S330"
+# MotiBeam units that never start a wall program (not "second wall launchers").
+NOT_WALL_UNITS = ("motibeam-bt-not-pairable.service", "motibeam-audible.service")
 # ALSA's per-card default for the S330: plug (any rate) over dmix (shared by the
 # wall and the audible service). Listed by `aplay -L`; selected by card id, never
 # by card number.
@@ -99,7 +101,7 @@ def check_startup():
     for l in sh("systemctl list-unit-files --no-legend --plain")[0].splitlines():
         u = l.split()[0] if l.split() else ""
         if re.search(r"(motibeam|circlebeam|presence|spatial)", u) and u.endswith(".service") and \
-                u not in (WALL_UNIT, "motibeam-notification-bridge.service", "motibeam-notif-health.service"):
+                u not in (WALL_UNIT, "motibeam-notification-bridge.service", "motibeam-notif-health.service") + NOT_WALL_UNITS:
             if enabled(u) in ("enabled", "static") or active(u):
                 others.append(u)
     out("PASS" if not others else "FAIL", "no second wall launcher (systemd)", ", ".join(others) or "none")
