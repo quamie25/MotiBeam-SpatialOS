@@ -254,6 +254,30 @@ class Service(unittest.TestCase):
         said = [p[1] for p in sp.backend.played if p[0] == "speech"]
         self.assertEqual(said, ["Your phone is disconnected.", "Your phone is connected again."])
 
+    def test_reconnect_announced_after_replay_without_link_record(self):
+        """Real bridge sequence: link_state disconnected, then link_state
+        reconnecting, sync_started, sync_complete (no link_state synced)."""
+        sp = Speaker(RecordingBackend(), dict(CFG, audio_mode="generic", audio_link_loss_delay_s=60))
+        for r in ({"event": "link_state", "state": "synced", "t": NOON - 900},
+                  {"event": "link_state", "state": "disconnected", "t": NOON - 600},
+                  {"event": "link_state", "state": "reconnecting", "t": NOON - 5},
+                  {"event": "sync_started", "t": NOON - 4},
+                  {"event": "sync_complete", "complete": True, "t": NOON - 1}):
+            dispatch(r, sp)
+            sp.ann.tick(r["t"] + 0.5)
+            drain(sp, r["t"] + 0.5)
+        said = [p[1] for p in sp.backend.played if p[0] == "speech"]
+        self.assertEqual(said, ["Your phone is disconnected.", "Your phone is connected again."])
+
+    def test_link_loss_timed_from_the_record(self):
+        sp = Speaker(RecordingBackend(), dict(CFG, audio_mode="generic", audio_link_loss_delay_s=120))
+        dispatch({"event": "link_state", "state": "synced", "t": NOON - 600}, sp)
+        dispatch({"event": "link_state", "state": "disconnected", "t": NOON - 300}, sp)   # read 5 min late
+        sp.ann.tick(NOON)
+        drain(sp, NOON)
+        said = [p[1] for p in sp.backend.played if p[0] == "speech"]
+        self.assertEqual(said, ["Your phone is disconnected."])
+
     def test_quiet_hours_only_calls(self):
         night = time.mktime((2026, 12, 8, 23, 30, 0, 0, 0, -1))
         sp = Speaker(RecordingBackend(), dict(CFG, audio_mode="generic", calls_bypass_quiet_hours=True))
@@ -262,3 +286,17 @@ class Service(unittest.TestCase):
         drain(sp, night)
         said = [p[1] for p in sp.backend.played if p[0] == "speech"]
         self.assertEqual(said, ["Incoming call."])
+
+
+class Demo(unittest.TestCase):
+    def test_demo_speaks_exactly_the_pilot_phrases(self):
+        svc.time.sleep, orig = (lambda s: None), svc.time.sleep
+        try:
+            b = RecordingBackend()
+            out = svc.demo("generic", backend=b, log=lambda *a: None)
+        finally:
+            svc.time.sleep = orig
+        said = [p[1] for p in b.played if p[0] == "speech"]
+        self.assertEqual(said, ["Incoming call.", "You have a new message.", "You have a missed call.",
+                                "You have a voicemail.", "Your phone is disconnected.",
+                                "Your phone is connected again."])

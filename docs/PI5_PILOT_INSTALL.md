@@ -2,7 +2,7 @@
 
 Branch `pilot01/pi5-install`. **Prepared offline, not run on hardware yet.**
 
-> **Updated after the 12-08 review (release P01-RC2).**
+> **Release P01-RC3 (tag `p01-rc3`).** Step-by-step for the operator: [PILOT01_OPERATOR_RUNBOOK.md](PILOT01_OPERATOR_RUNBOOK.md).
 > - Builds, commits and install commands: [PILOT01_RELEASE_MANIFEST.md](PILOT01_RELEASE_MANIFEST.md).
 > - Acceptance: [PILOT01_ACCEPTANCE_CHECKLIST.md](PILOT01_ACCEPTANCE_CHECKLIST.md).
 > - Clock: [PILOT01_CLOCK.md](PILOT01_CLOCK.md).

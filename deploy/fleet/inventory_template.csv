@@ -1,0 +1,11 @@
+unit_id,hostname,hardware,board_rev,ram_gb,card_label,card_serial_last4,cooler_fitted,rtc_battery_fitted,speaker,remote,projector,release_tag,wall_commit,beam_profile,interface,audible_mode,installed_date,post_reboot_fail_count,eval_24h_result,handover_reset_date,status,private_record_ref,notes
+MB-P001,mb-p001,Raspberry Pi 5,,8,,,,,Anker PowerConf S330 (speaker only),Telink 2.4 GHz,SGD SX8,p01-rc3,,residential,accessibility,silent,,,,,bench,,Pilot 01 unit (was the Pi 5 dev board)
+MB-P002,mb-p002,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P003,mb-p003,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P004,mb-p004,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P005,mb-p005,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P006,mb-p006,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P007,mb-p007,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P008,mb-p008,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P009,mb-p009,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,
+MB-P010,mb-p010,Raspberry Pi 5,,,,,,,,,,,,,,,,,,,planned,,

@@ -29,3 +29,8 @@ venv/
 
 # Local backup files
 *.bak
+
+# Never commit participant or unit secrets
+private/
+MotiBeam-private/
+*.private.csv

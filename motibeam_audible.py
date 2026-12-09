@@ -12,6 +12,9 @@ audio_personal_opt_in), never uses the network.
 
 audio_mode in ~/.config/motibeam/notification_beam.json: silent (default:
 the service idles) | tone | generic. Re-read when the file changes.
+
+Bench listening test (no config change):
+    python3 -I /opt/motibeam/wall/motibeam_audible.py --demo tone|generic
 """
 import json
 import os
@@ -106,7 +109,29 @@ def run(stop, make=None, config=CONFIG, metrics=METRICS, period=0.5):
     return speaker
 
 
+def demo(mode, backend=None, log=log):
+    """Bench listening test: each pilot alert once, through the same backend
+    and phrases as the service. Does not touch the config or the metrics."""
+    from audible import phrases, tones
+    cfg = {"audio_mode": mode}
+    b = backend or make_backend(cfg, log=log)
+    mode = cfg["audio_mode"]
+    out = []
+    for kind in ("call", "message", "missed_call", "voicemail", "link_lost", "link_restored"):
+        text = phrases.phrase(kind) if mode == "generic" else None
+        log("demo %s: %s" % (kind, text or "tone"))
+        b.play_wav(tones.wav_bytes(kind if mode == "tone" else "attention"), 0.6)
+        if text:
+            b.speak(text, 150, 0.6)
+        out.append((kind, text))
+        time.sleep(1.0)
+    return out
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--demo" and sys.argv[2] in ("tone", "generic"):
+        demo(sys.argv[2])
+        return 0
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
