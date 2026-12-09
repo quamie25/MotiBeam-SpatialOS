@@ -6,7 +6,7 @@ loop must not crash or strand navigation when presence-dependent features
 
 Runs spatial_os.MotiBeamOS.run() headlessly with scripted key presses.
 Needs pygame; skipped without it. Opens no network connection: presence and
-weather are off, and socket creation is trapped and counted.
+weather are off, and network use (connect, bind, listen, sendto) is trapped and counted.
 """
 import io
 import json
@@ -141,10 +141,28 @@ class PresenceOffNavigation(unittest.TestCase):
         cls.sockets = []
         cls._real_socket = socket.socket
 
+        # Count network USE (connect/bind/listen/send), not socket creation:
+        # on Debian, importing requests -> urllib3 creates and closes an unbound
+        # AF_INET6 socket to probe IPv6 support (urllib3.util.connection
+        # _has_ipv6), which sends nothing. Found on the Pi 5, 2026-12-08.
+        def trap(name):
+            real = getattr(socket.socket, name)
+
+            def f(s, *a, **k):
+                addr = a[0] if a else None
+                loopback_probe = (name == "bind" and isinstance(addr, tuple)
+                                  and addr[0] in ("::1", "127.0.0.1") and addr[1] == 0)
+                if not loopback_probe:      # urllib3's IPv6 probe binds ::1 port 0
+                    cls.sockets.append((name,) + a[:1])
+                return real(s, *a, **k)
+            return f
+
         class Trap(socket.socket):
-            def __init__(s, *a, **k):
-                cls.sockets.append(a)
-                super().__init__(*a, **k)
+            connect = trap("connect")
+            connect_ex = trap("connect_ex")
+            bind = trap("bind")
+            listen = trap("listen")
+            sendto = trap("sendto")
         socket.socket = Trap
         cls.mod = load_wall(PILOT_CFG)
 
