@@ -28,7 +28,8 @@ printf '#!/bin/bash\necho "ss $*" >> "$CALLS"\necho "tcp LISTEN 0 128 0.0.0.0:22
 cat > "$S/dpkg-query" <<'X'
 #!/bin/bash
 echo "dpkg-query $*" >> "$CALLS"; p="${@: -1}"
-case "$*" in *Status*) printf 'install ok installed'; exit 0;; esac
+# Like dpkg: once `apt-mark hold` has run, held packages report "hold ok installed".
+case "$*" in *Status*) if grep -q "^apt-mark hold .*\b$p\b" "$CALLS" 2>/dev/null; then printf 'hold ok installed'; else printf 'install ok installed'; fi; exit 0;; esac
 . "$PINS"; for x in $APT_PINS; do [ "${x%%=*}" = "$p" ] && { printf '%s' "${x#*=}"; exit 0; }; done; printf 'other'
 X
 cat > "$S/id" <<'X'

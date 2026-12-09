@@ -181,7 +181,7 @@ apt-get update -q
 # espeak-ng: offline speech for generic announcements (owner approval 12-08, bench).
 [ "$WITH_SPEECH" = 1 ] && PKGS="$PKGS espeak-ng"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q $PKGS
-for p in $PKGS; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" \
+for p in $PKGS; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qE "^(install|hold) ok installed$" \
   || die "package $p is not installed after apt-get"; done
 apt-mark hold bluez pipewire wireplumber >/dev/null
 mkdir -p "$R/opt/motibeam"
