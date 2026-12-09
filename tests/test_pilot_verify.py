@@ -69,6 +69,8 @@ class Config(Base):
             self.write_cfg(**{k: v})
             pv.check_config()
             self.assertTrue(self.fails(), "%s=%s must FAIL" % (k, v))
+        pv.active = lambda u: True
+        pv.sh = lambda cmd, user=False, timeout=20: ("closed\nyes\n" if "DevicePolicy" in cmd else GOOD_ENV, 0)
         for ok_mode in ("tone", "generic"):
             pv.results.clear()
             self.write_cfg(audio_mode=ok_mode)

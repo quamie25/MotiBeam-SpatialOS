@@ -215,11 +215,14 @@ BEAMDEP="$R/opt/motibeam/deploy-notification-beam"
 rm -rf "$BEAMDEP"; mkdir -p "$BEAMDEP"
 git -C "$SRC" archive "$BEAM_COMMIT" deploy/notification-beam | tar -x -C "$BEAMDEP" --strip-components=2
 if [ "$WITH_AUDIBLE" = 1 ]; then
-  git -C "$SRC" archive "$AUDIBLE_COMMIT" audible | tar -x -C "$R/opt/motibeam"
-  echo "    audible package installed (inactive: audio_mode stays \"silent\")" | tee -a "$LOG"
+  # The audible service is part of the reviewed wall commit (branch audible/pilot-integration).
+  [ -f "$WALLDIR/motibeam_audible.py" ] && [ -f "$WALLDIR/audible/feed.py" ] \
+    || die "wall commit $WALL has no audible service (--with-audible needs audible/pilot-integration)"
+  install -D -m644 "$HERE/systemd/motibeam-audible.service" "$R/etc/systemd/system/motibeam-audible.service"
+  echo "    audible service installed (idles while audio_mode is \"silent\")" | tee -a "$LOG"
 fi
 BEAM_FULL="$(git -C "$SRC" rev-parse "$BEAM_COMMIT")"
-AUD_FULL="none"; [ "$WITH_AUDIBLE" = 1 ] && AUD_FULL="$(git -C "$SRC" rev-parse "$AUDIBLE_COMMIT")"
+AUD_FULL="none"; [ "$WITH_AUDIBLE" = 1 ] && AUD_FULL="$FULL (in the wall commit)"
 EVAL_FULL="$(git -C "$SRC" rev-parse "$EVAL_COMMIT")"
 cat > "$R/opt/motibeam/VERSION" <<V
 wall $FULL
@@ -344,6 +347,7 @@ systemctl daemon-reload
 systemctl reload dbus.service 2>/dev/null || true
 systemctl enable motibeam-notification-bridge.service ancs4linux-observer.service ancs4linux-advertising.service \
   motibeam-notif-health.timer motibeam-wall.service
+[ "$WITH_AUDIBLE" = 1 ] && { systemctl enable motibeam-audible.service; systemctl restart motibeam-audible.service; }
 systemctl restart motibeam-notification-bridge.service
 sleep 2
 systemctl restart ancs4linux-observer.service ancs4linux-advertising.service

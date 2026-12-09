@@ -229,6 +229,12 @@ def check_config(allow_audible=False):
     out("PASS" if audio == "silent" or (allow_audible and audio in ("tone", "generic")) else "FAIL",
         "audible mode %s" % ("approved: tone or generic" if allow_audible else "silent"), str(audio))
     out("PASS" if cfg.get("audio_personal_opt_in") is not True else "FAIL", "spoken names not opted in")
+    if allow_audible:
+        out("PASS" if active("motibeam-audible") else "FAIL", "audible service active")
+        props, _ = sh("systemctl show -p DevicePolicy -p PrivateNetwork --value motibeam-audible")
+        out("PASS" if props.split()[:2] == ["closed", "yes"] else "FAIL", "audible service: no devices, no network", " ".join(props.split()))
+    elif enabled("motibeam-audible") == "enabled":
+        out("FAIL", "audible service enabled without approval")
     mode = os.stat(CONFIG).st_mode & 0o777
     out("PASS" if mode & 0o077 == 0 else "FAIL", "config owner-only", "%o" % mode)
     env, _ = sh("systemctl show -p Environment --value %s" % WALL_UNIT)
