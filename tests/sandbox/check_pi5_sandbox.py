@@ -34,6 +34,10 @@ src = open(R + "/var/tmp/ancs4linux-src/ancs4linux/observer/device_comm.py").rea
 ok("ds_buffer" not in src, "ancs4linux source left clean after install (patch verified during install)")
 ok(re.search(r"^ControllerMode = le$", open(R + "/etc/bluetooth/main.conf").read(), re.M) is not None, "Bluetooth LE-only")
 ok("bluetoothctl pairable off" in calls and "systemctl enable bluetooth.service" in calls, "Bluetooth enabled, not pairable")
+pp = R + "/home/motibeam/.config/wf-panel-pi/wf-panel-pi.ini"
+pw = open(pp).read() if os.path.exists(pp) else ""
+ok("widgets_right = tray power spacing2 connect spacing2 netman spacing2 clock" in pw and "bluetooth" not in pw
+   and "widgets_left = smenu spacing0 launchers" in pw, "desktop panel: Bluetooth widget removed, other widgets kept")
 ok("systemctl enable motibeam-bt-not-pairable.service" in calls and os.access(R + "/usr/local/sbin/motibeam-bt-not-pairable", os.X_OK)
    and "PartOf=bluetooth.service" in open(u + "motibeam-bt-not-pairable.service").read(), "not pairable after every Bluetooth start (unit enabled)")
 rule = open(R + "/etc/udev/rules.d/72-motibeam-s330-no-capture.rules").read()

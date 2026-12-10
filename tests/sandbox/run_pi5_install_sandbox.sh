@@ -18,6 +18,8 @@ TOKEN=FRESH-91f2
 printf 'Raspberry Pi 5 Model B Rev 1.1\0' > "$R/proc/device-tree/model"
 printf 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nVERSION_ID="13"\n' > "$R/etc/os-release"
 printf '[General]\n#ControllerMode = dual\n' > "$R/etc/bluetooth/main.conf"
+mkdir -p "$R/etc/xdg/wf-panel-pi"
+printf '[panel]\nwidgets_left=smenu spacing0 launchers\nwidgets_right=tray power spacing2 connect spacing2 bluetooth spacing2 netman spacing2 clock\n' > "$R/etc/xdg/wf-panel-pi/wf-panel-pi.ini"
 echo 'console=serial0,115200 root=PARTUUID=x rootwait video=HDMI-A-1:1024x768@60 quiet' > "$R/boot/firmware/cmdline.txt"
 echo '[Desktop Entry]' > "$R/home/motibeam/.config/autostart/motibeam.desktop"   # a leftover launcher to be moved aside
 

@@ -190,6 +190,25 @@ def bt_addr():
     return m.group(1) if m else None
 
 
+PANEL_FILES = ("/home/%s/.config/wf-panel-pi/wf-panel-pi.ini", "/etc/xdg/wf-panel-pi/wf-panel-pi.ini")
+
+
+def panel_widgets():
+    """Widgets of motibeam's desktop panel (user file over system file), or None."""
+    found = None
+    for key in ("widgets_left", "widgets_right"):
+        for f in PANEL_FILES:
+            f = f % USER if "%s" in f else f
+            try:
+                m = re.search(r"^%s\s*=\s*(.*)$" % key, open(f).read(), re.M)
+            except OSError:
+                continue
+            if m:
+                found = (found or []) + m.group(1).split()
+                break
+    return found
+
+
 def check_bluetooth(compare_host, expect_bonds=None):
     out("PASS" if active("bluetooth") else "FAIL", "bluetooth service active")
     conf = open("/etc/bluetooth/main.conf").read() if os.path.exists("/etc/bluetooth/main.conf") else ""
@@ -216,6 +235,9 @@ def check_bluetooth(compare_host, expect_bonds=None):
     out("PASS" if active("motibeam-notif-health.timer") else "FAIL", "health snapshot timer active")
     o, _ = sh("bluetoothctl show")
     out("PASS" if re.search(r"Pairable: no", o) else "FAIL", "not pairable outside a pairing session")
+    w = panel_widgets()
+    out("PASS" if w is not None and "bluetooth" not in w else "FAIL", "desktop panel has no Bluetooth widget",
+        "widget present (re-enables pairing at login)" if w and "bluetooth" in w else "absent" if w is not None else "no panel config")
     e = enabled("motibeam-bt-not-pairable.service")
     out("PASS" if e == "enabled" else "FAIL", "pairing switched off after every Bluetooth start", e or "not installed")
     out("PASS" if re.search(r"Discoverable: no", o) else "FAIL", "not discoverable")

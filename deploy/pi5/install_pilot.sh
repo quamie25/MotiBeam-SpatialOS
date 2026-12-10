@@ -297,6 +297,40 @@ systemctl restart bluetooth.service
 sleep 2
 bluetoothctl pairable off >/dev/null || true
 bluetoothctl discoverable off >/dev/null || true
+# The desktop panel's Bluetooth widget registers a pairing agent when the panel
+# starts, which makes the controller pairable again after the unit above has
+# run (Pi 5 bench, 2026-12-09). Remove the widget from motibeam's panel only:
+# the user-level panel file keeps every other widget of the system panel.
+PANEL_SYS="$R/etc/xdg/wf-panel-pi/wf-panel-pi.ini"
+PANEL_USR="$R$UHOME/.config/wf-panel-pi/wf-panel-pi.ini"
+if [ -e "$PANEL_SYS" ]; then
+  [ -s "$PANEL_USR" ] && cp -p "$PANEL_USR" "$R/var/backups/wf-panel-pi.ini.motibeam-$(date +%Y%m%d-%H%M%S)"
+  install -d -m700 "$(dirname "$PANEL_USR")"
+  python3 - "$PANEL_SYS" "$PANEL_USR" <<'PY'
+import configparser, os, sys
+sysf, usrf = sys.argv[1], sys.argv[2]
+def read(p):
+    c = configparser.ConfigParser(interpolation=None); c.optionxform = str
+    if os.path.exists(p): c.read(p)
+    return c
+s, u = read(sysf), read(usrf)
+if not u.has_section("panel"): u.add_section("panel")
+for key in ("widgets_left", "widgets_right"):
+    w = (u.get("panel", key, fallback=None) or s.get("panel", key, fallback="")).split()
+    out = []
+    for i, x in enumerate(w):
+        if x == "bluetooth": continue
+        if x.startswith("spacing") and out and out[-1].startswith("spacing"): continue
+        out.append(x)
+    if w: u.set("panel", key, " ".join(out))
+with open(usrf, "w") as f: u.write(f)
+PY
+  chown -R "$U:$U" "$(dirname "$PANEL_USR")"
+  pkill -u "$U" -x wf-panel-pi 2>/dev/null || true      # the desktop respawns it
+  sleep 3
+  bluetoothctl pairable off >/dev/null || true
+  echo "    desktop panel: Bluetooth widget removed for $U" | tee -a "$LOG"
+fi
 
 # ------------------------------------------------------------------ 6 audio
 step "6 audio: S330 speaker only, by name"

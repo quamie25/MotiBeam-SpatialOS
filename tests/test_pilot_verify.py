@@ -29,6 +29,7 @@ class Base(unittest.TestCase):
         pv.STATE = self.d
         pv.SPOOL = os.path.join(self.d, "queue.json")
         pv.sh = lambda cmd, user=False, timeout=20: (GOOD_ENV, 0)
+        pv.PANEL_FILES = (os.path.join(self.d, "no-user-panel.ini"), os.path.join(self.d, "no-sys-panel.ini"))
 
     def tearDown(self):
         shutil.rmtree(self.d)
@@ -162,6 +163,22 @@ class Isolation(Base):
         pv.bt_addr = lambda: None
         pv.check_bluetooth(None)
         self.assertIn("not pairable outside a pairing session", self.fails())
+
+    def test_panel_bluetooth_widget_fails(self):
+        pv.sh = lambda cmd, user=False, timeout=20: ("Pairable: no\nDiscoverable: no\n", 0)
+        pv.enabled = lambda u: "enabled"
+        pv.active = lambda u: True
+        pv.bt_addr = lambda: None
+        d = os.path.join(self.d, "panel"); os.mkdir(d)
+        usr, sysf = os.path.join(d, "user.ini"), os.path.join(d, "sys.ini")
+        open(sysf, "w").write("[panel]\nwidgets_left=smenu\nwidgets_right=tray bluetooth spacing2 clock\n")
+        pv.PANEL_FILES = (usr, sysf)
+        pv.check_bluetooth(None)
+        self.assertIn("desktop panel has no Bluetooth widget", self.fails())
+        pv.results.clear()
+        open(usr, "w").write("[panel]\nwidgets_right=tray spacing2 clock\n")
+        pv.check_bluetooth(None)
+        self.assertNotIn("desktop panel has no Bluetooth widget", self.fails())
 
     def test_pairable_off_unit_required(self):
         pv.sh = lambda cmd, user=False, timeout=20: ("Pairable: no\nDiscoverable: no\n", 0)
