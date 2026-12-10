@@ -1,57 +1,62 @@
 [
-  {
-    "start": "2026-12-07 21:21:10",
-    "end": "2026-12-07 21:21:20",
-    "what": "Pi-initiated reconnect cycle 2 (379c1e1)"
-  },
-  {
-    "start": "2026-12-07 21:23:50",
-    "end": "2026-12-07 21:24:00",
-    "what": "Pi-initiated reconnect cycle 3 (379c1e1)"
-  },
-  {
-    "start": "2026-12-07 21:26:36",
-    "end": "2026-12-07 21:26:46",
-    "what": "Pi-initiated reconnect cycle 4 (379c1e1); cycle 1 found the link already down (spontaneous 21:18:18)"
-  },
-  {
-    "start": "2026-12-08 06:49:45",
-    "end": "2026-12-08 06:51:00",
-    "what": "approved Pi reboot test"
-  },
-  {
-    "start": "2026-12-08 06:52:10",
-    "end": "2026-12-08 06:59:00",
-    "what": "5 Pi-initiated reconnect cycles (018fba4)"
-  },
-  {
-    "start": "2026-12-08 07:57:00",
-    "end": "2026-12-08 08:01:30",
-    "what": "physical test 5: iPhone Bluetooth off in Settings"
-  },
-  {
-    "start": "2026-12-08 08:08:30",
-    "end": "2026-12-08 08:11:45",
-    "what": "4 Pi-initiated reconnect cycles (5ff110d)"
-  },
-  {
-    "start": "2026-12-08 13:57:36",
-    "end": "2026-12-08 13:59:10",
-    "what": "Privacy containment (not a Bluetooth test): USB microphone deauthorized 13:57:36; wall program motibeam.service restarted 13:58:49-13:59:03. Bluetooth services, bridge and pairings untouched. Pre-change = before 13:57:36; post-change = after 13:59:03 (Vosk no longer running, lower CPU load)."
-  },
-  {
-    "start": "2026-12-09 11:02:17",
-    "end": "2026-12-09 11:03:06",
-    "what": "Pilot 01 privacy deploy 21dd093 on the Pi 4: wall program (motibeam.service) restarted 11:02:23-11:02:34; Bluetooth services, bridge and pairing untouched. Not a Bluetooth test."
-  },
-  {
-    "start": "2026-12-09 11:09:30",
-    "end": "2026-12-09 11:10:05",
-    "what": "Approved Pi 4 reboot test after the privacy deploy (non-measurement window); phone reconnected 11:09:58, ANCS subscribed 11:10:00."
-  },
-  {
-    "start": "2026-12-09 11:11:37",
-    "end": "2026-12-09 11:11:37",
-    "what": "Bluetooth stage 1 start: HCI link logger (6c6a46f) installed; nothing else changed."
-  }
+ {
+  "start": "2026-12-07 21:21:10",
+  "end": "2026-12-07 21:21:20",
+  "what": "Pi-initiated reconnect cycle 2 (379c1e1)"
+ },
+ {
+  "start": "2026-12-07 21:23:50",
+  "end": "2026-12-07 21:24:00",
+  "what": "Pi-initiated reconnect cycle 3 (379c1e1)"
+ },
+ {
+  "start": "2026-12-07 21:26:36",
+  "end": "2026-12-07 21:26:46",
+  "what": "Pi-initiated reconnect cycle 4 (379c1e1); cycle 1 found the link already down (spontaneous 21:18:18)"
+ },
+ {
+  "start": "2026-12-08 06:49:45",
+  "end": "2026-12-08 06:51:00",
+  "what": "approved Pi reboot test"
+ },
+ {
+  "start": "2026-12-08 06:52:10",
+  "end": "2026-12-08 06:59:00",
+  "what": "5 Pi-initiated reconnect cycles (018fba4)"
+ },
+ {
+  "start": "2026-12-08 07:57:00",
+  "end": "2026-12-08 08:01:30",
+  "what": "physical test 5: iPhone Bluetooth off in Settings"
+ },
+ {
+  "start": "2026-12-08 08:08:30",
+  "end": "2026-12-08 08:11:45",
+  "what": "4 Pi-initiated reconnect cycles (5ff110d)"
+ },
+ {
+  "start": "2026-12-08 13:57:36",
+  "end": "2026-12-08 13:59:10",
+  "what": "Privacy containment (not a Bluetooth test): USB microphone deauthorized 13:57:36; wall program motibeam.service restarted 13:58:49-13:59:03. Bluetooth services, bridge and pairings untouched. Pre-change = before 13:57:36; post-change = after 13:59:03 (Vosk no longer running, lower CPU load)."
+ },
+ {
+  "start": "2026-12-09 11:02:17",
+  "end": "2026-12-09 11:03:06",
+  "what": "Pilot 01 privacy deploy 21dd093 on the Pi 4: wall program (motibeam.service) restarted 11:02:23-11:02:34; Bluetooth services, bridge and pairing untouched. Not a Bluetooth test."
+ },
+ {
+  "start": "2026-12-09 11:09:30",
+  "end": "2026-12-09 11:10:05",
+  "what": "Approved Pi 4 reboot test after the privacy deploy (non-measurement window); phone reconnected 11:09:58, ANCS subscribed 11:10:00."
+ },
+ {
+  "start": "2026-12-09 11:11:37",
+  "end": "2026-12-09 11:11:37",
+  "what": "Bluetooth stage 1 start: HCI link logger (6c6a46f) installed; nothing else changed."
+ },
+ {
+  "start": "2026-12-09 13:30:00",
+  "end": "2026-12-09 19:31:44",
+  "what": "Pi 5 MB-P001 bench only (no phone bonded; the Pi 4 and its logger untouched). Bluetooth build unchanged on the Pi 5: bridge 5ff110d, ancs4linux a428bbd5, LE-only controller. Changes vs the Pi 4 baseline, branch pilot01/rc3-s330-alsa (final b0cad8e5): (1) wall audio through ALSA sysdefault:CARD=S330 with the S330 microphone locked, no Bluetooth effect; (2) not pairable after boot: pairable-off oneshot after every bluetoothd start and the desktop panel's Bluetooth widget removed (the widget re-enabled pairing at login; the Pi 4 has the same widget and is pairable). Only (2) touches Bluetooth, and it affects new pairings, not reconnection of a bonded phone."
+ }
 ]
