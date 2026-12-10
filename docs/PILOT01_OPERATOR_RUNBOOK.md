@@ -18,7 +18,7 @@ Mark every step done, with time.
 | Release P01-RC3: installer, accessibility interface, residential notification build, audible service | Branch `pilot01/rc3-integrated`, tag `p01-rc3`; sandbox install 0 FAIL |
 | SSH public key for Imager | `~/.ssh/id_ed25519.pub` (ED25519) on the Mac |
 | Raspberry Pi Imager | **Not installed on the Mac.** Install in step 3 |
-| Pre-install checks | `deploy/pi5/precheck.sh` (read-only). Run on the old card on 12-08: it correctly flagged it as the original card |
+| Pre-install checks | `deploy/pi5/precheck.sh` (read-only). Run on the old card on 12-08: it correctly flagged it as the original card. Run it with `ssh -t` (or on the Pi): the Bluetooth bond check asks for the sudo password. Proceed only after it ends `PRECHECK COMPLETE`; `PRECHECK INCOMPLETE` / `UNABLE TO VERIFY` means the bonds were not checked |
 | Sandboxed audio playback to the S330 | Tested on the Pi 5 on 12-08 through PipeWire; from 12-09 playback is ALSA `sysdefault:CARD=S330` (see the manifest's bench amendment) |
 
 ## 1. Shopping (You)
@@ -90,7 +90,7 @@ ssh motibeam@mb-p001.local 'sudo apt update && sudo apt full-upgrade -y && sudo 
 ## 7. Pre-install check (Mac)
 
 ```bash
-ssh motibeam@mb-p001.local 'git clone -q https://github.com/quamie25/MotiBeam-SpatialOS.git ~/install && cd ~/install && git checkout -q p01-rc3 && git rev-parse HEAD && bash deploy/pi5/precheck.sh'
+ssh -t motibeam@mb-p001.local 'git clone -q https://github.com/quamie25/MotiBeam-SpatialOS.git ~/install && cd ~/install && git checkout -q p01-rc3 && git rev-parse HEAD && bash deploy/pi5/precheck.sh'
 ```
 
 Expected:
