@@ -57,6 +57,19 @@
  {
   "start": "2026-12-09 13:30:00",
   "end": "2026-12-09 19:31:44",
-  "what": "Pi 5 MB-P001 bench only (no phone bonded; the Pi 4 and its logger untouched). Bluetooth build unchanged on the Pi 5: bridge 5ff110d, ancs4linux a428bbd5, LE-only controller. Changes vs the Pi 4 baseline, branch pilot01/rc3-s330-alsa (final b0cad8e5): (1) wall audio through ALSA sysdefault:CARD=S330 with the S330 microphone locked, no Bluetooth effect; (2) not pairable after boot: pairable-off oneshot after every bluetoothd start and the desktop panel's Bluetooth widget removed (the widget re-enabled pairing at login; the Pi 4 has the same widget and is pairable). Only (2) touches Bluetooth, and it affects new pairings, not reconnection of a bonded phone."
+  "what": "Pi 5 MB-P001 bench only (no phone bonded; the Pi 4 and its logger untouched). Bluetooth build unchanged on the Pi 5: bridge 5ff110d, ancs4linux a428bbd5, LE-only controller. Changes vs the Pi 4 baseline, branch pilot01/rc3-s330-alsa (final b0cad8e5): (1) wall audio through ALSA sysdefault:CARD=S330 with the S330 microphone locked, no Bluetooth effect; (2) not pairable after boot: pairable-off oneshot after every bluetoothd start and the desktop panel's Bluetooth widget removed (the widget re-enabled pairing at login; the Pi 4 has the same widget and is pairable). Only (2) touches Bluetooth, and it affects new pairings, not reconnection of a bonded phone. Note only: not an interruption of the Pi 4.",
+  "note_only": true
+ },
+ {
+  "start": "2026-12-09 11:11:37",
+  "end": "2026-12-09 19:54:10",
+  "proximity": "uncertain",
+  "what": "Founder statement 19:54:10: the iPhone was taken out of range several times during this period (times not recorded). Phone location UNCERTAIN for the whole logger window so far; disconnects here cannot be attributed to the Pi."
+ },
+ {
+  "start": "2026-12-09 19:54:10",
+  "end": null,
+  "proximity": "near",
+  "what": "Founder statement 19:54:10: iPhone left near the Pi 4 from now on (until the phone is moved to the Pi 5 on 12-10; set 'end' then)."
  }
 ]

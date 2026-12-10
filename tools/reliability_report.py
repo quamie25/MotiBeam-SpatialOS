@@ -154,9 +154,14 @@ def main():
         ann = json.load(open(a.annotations))
     except Exception:
         ann = []
-    windows = [(time.mktime(time.strptime(x["start"], "%Y-%m-%d %H:%M:%S")),
-                time.mktime(time.strptime(x["end"], "%Y-%m-%d %H:%M:%S")), x.get("what", ""))
-               for x in ann]
+    def _t(v):
+        return time.mktime(time.strptime(v, "%Y-%m-%d %H:%M:%S")) if v else now
+    # "proximity" entries label where the phone was (near / away / uncertain);
+    # they are not deliberate interruptions.
+    # "note_only" entries record context (e.g. work on another unit), not interruptions.
+    windows = [(_t(x["start"]), _t(x["end"]), x.get("what", "")) for x in ann
+               if "proximity" not in x and not x.get("note_only")]
+    proximity = [(_t(x["start"]), _t(x["end"]), x["proximity"]) for x in ann if "proximity" in x]
 
     def deliberate(t):
         return any(s0 <= t <= s1 for s0, s1, _ in windows)
@@ -192,6 +197,21 @@ def main():
         [r.get("down_for_s") for r in conns if not deliberate(r["t"] - (r.get("down_for_s") or 0))]))
     w("- Down time before reconnect, deliberate only (s): %s" % dist(
         [r.get("down_for_s") for r in conns if deliberate(r["t"] - (r.get("down_for_s") or 0))]))
+    if proximity:
+        def where(t):
+            for p0, p1, lab in proximity:
+                if p0 <= t <= p1:
+                    return lab
+            return "unlabelled"
+        spont = [r for r in dl if not deliberate(r["t"])]
+        for lab in ("near", "away", "uncertain", "unlabelled"):
+            secs = sum(max(0, min(p1, now) - max(p0, since)) for p0, p1, l in proximity if l == lab) \
+                if lab != "unlabelled" else None
+            n_d = sum(1 for r in spont if where(r["t"]) == lab)
+            if secs or n_d:
+                w("- Phone %s%s: %d spontaneous disconnect(s)." % (
+                    lab, "" if secs is None else " for %.1f h of the window" % (secs / 3600.0), n_d))
+        w("- Only disconnects while the phone was known to be near can be attributed to the device.")
     # Disconnect reasons from tools/hci_link_logger.py (V0.2.2, optional).
     HL = [r for r in load(os.path.join(STATE, "hci_link.jsonl"), since - 60, until)
           if r.get("event") == "disconnect"]
