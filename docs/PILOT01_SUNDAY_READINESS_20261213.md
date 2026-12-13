@@ -180,3 +180,67 @@ If the Pi 5 fails at 4.3-4.6, demonstrate on the Pi 4 under these conditions and
 - The speaker plays sounds only. Its microphone is switched off and nothing you say is recorded.
 - Nothing is sent to the internet, and nobody can watch your wall remotely unless you agree to a support session.
 - **Help:** call ________ (support contact) at ________.
+
+## 9. Decisions of 2026-12-13
+
+1. **Approved:** commit `67f6ad32c3b78bf3ad163e6abe1fd1d94c0765ab` for Pi 5 **bench** commissioning, only after the original microSD is confirmed preserved (4.1).
+2. **Not approved:** residential handoff or unattended installation. First, every mandatory physical acceptance test and the 24 h reliability evaluation.
+3. **Approved:** the Pi 4 as a **supervised demonstration fallback only**, after its cards are switched to counts-only (9.1). It is never Mike's production unit.
+
+### 9.1 Pi 4 counts-only switch (before any demonstration)
+
+In the Pi 4's bridge (`5ff110d`), `privacy_mode: "count"` turns each card into the app name plus "1 notification": no sender, no text. The bridge re-reads the config without a restart. The Pi 4's call overlay comes only from CircleBeam presence, which is off, and its demo contacts are fictional. iPhone calls reach the wall only as bridge cards.
+
+```bash
+# 1. Back up, switch cards and dashboard to counts, hide other apps (Pi 4)
+ssh motibeam@192.168.1.203 'set -e; C=~/.config/motibeam/notification_beam.json; B=~/backups/demo-count-$(date +%Y%m%d-%H%M%S).json; mkdir -p ~/backups; cp -a "$C" "$B"; python3 - "$C" <<"PY"
+import json, os, sys
+p = sys.argv[1]; d = json.load(open(p))
+d.update(privacy_mode="count", dashboard_privacy="count", dashboard_show_other_apps=False)
+t = p + ".tmp"; json.dump(d, open(t, "w"), indent=2); os.replace(t, p)
+PY
+chmod 600 "$C"; echo "backup: $B"; python3 -c "import json;d=json.load(open(\"$C\"));print({k:d.get(k) for k in (\"privacy_mode\",\"dashboard_privacy\",\"dashboard_show_other_apps\")})"'
+# Expected: {'privacy_mode': 'count', 'dashboard_privacy': 'count', 'dashboard_show_other_apps': False}
+```
+
+2. On the founder's iPhone: clear Notification Centre, so no older notification is replayed with its old wording.
+3. Restart the wall program only: `ssh motibeam@192.168.1.203 'sudo systemctl restart motibeam.service'`. Bluetooth is untouched. Add the time to `docs/test_annotations.json` as a non-measurement window.
+4. Check before Mike sees it: send a text from a second phone. The card must read "Messages / 1 notification", with no name or text. Place a call: the card must show no caller name. **If anything personal appears, stop the demonstration.**
+5. During the demonstration:
+   - Do Not Disturb on the founder's phone except for the test phone's number.
+   - Projector facing away from Mike until step 4 passes.
+6. Roll back afterwards (optional):
+   `ssh motibeam@192.168.1.203 'cp -a ~/backups/demo-count-<stamp>.json ~/.config/motibeam/notification_beam.json'`
+
+## 10. Commissioning results log (fill in from real evidence only)
+
+Each row needs: the time, the command output or a photo, and PASS / FAIL / NOT RUN. SIM results do not count here.
+
+| # | Check (section) | Evidence | Result |
+|---|---|---|---|
+| R1 | Original card preserved, labelled, not in any reader (4.1) | photo | |
+| R2 | Pre-check `PRECHECK COMPLETE`; fan rpm, S330, HDMI-A-1, no bonds (4.3) | output | |
+| R3 | `INSTALL OK` at `67f6ad3`, residential build, bench (4.4) | output | |
+| R4 | `pilot_verify --post-reboot` 0 FAIL (4.5) | output | |
+| R5 | S330 tone and generic phrase heard from the seat; `--audio-only` all PASS after re-login and replug (4.6) | output + by ear | |
+| R6 | Cooling: fan > 0 rpm, < 75 °C, throttled 0x0 after 3 min load (4.6) | output | |
+| R7 | Projector: tiles and clock readable from the seat, nothing clipped (4.6) | photo | |
+| R8 | iPhone paired in a supervised window, window closed, `ancs_subscribed` (4.7) | output | |
+| R9 | P1 incoming call | photo + time | |
+| R10 | P2 missed call | photo | |
+| R11 | P3 voicemail (or "not observable") | photo | |
+| R12 | P4 text | photo | |
+| R13 | P5 quiet hours: text silent, call announced | by ear + photo | |
+| R14 | P6 Bluetooth off/on: reconnect time, "connected again" | time + output | |
+| R15 | P7 out of range: recovered card generic | photo | |
+| R16 | P8 power cut: wall, phone and counts back; `--post-reboot` 0 FAIL | output | |
+| R17 | P9 privacy on disk PASS; no VNC or 5900; SSH key-only | output | |
+| R18 | 24 h evaluation meets the Pi 4 baseline criteria | report | |
+| D1 | Pi 4 counts-only verified before the demonstration (9.1 step 4) | photo | |
+
+**Verdict rules:**
+- **GO (bench accepted; residential still needs a separate approval):** R1–R18 all PASS. R11 "not observable" is acceptable if recorded.
+- **DEMO ONLY:**
+  - *Pi 5 demonstration, supervised:* R1–R7 and at least R8, R9 and R12 PASS, and nothing fails on privacy (R17 or any card wording).
+  - *Pi 4 demonstration:* D1 PASS.
+- **NO-GO:** any FAIL in R1, R4, R6 or R17; any card showing a name or message text; or R2 not complete. Mike's unit is NO-GO for handoff until R18 and the residential approval exist, whatever the bench results.
